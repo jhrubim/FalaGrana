@@ -651,15 +651,46 @@ function categorizarPorHeuristica(descricao: string): SugestaoCategoria {
   return { grupo: 'Outros', subgrupo: 'Não categorizado', confianca: 'baixa', fonte: 'fallback' };
 }
 
-function extrairConteudoPix(normalizada: string): string | null {
-  // Remove prefixos comuns de PIX para expor o conteúdo útil (nome do recebedor, estabelecimento, etc.)
-  const semPrefixo = normalizada
-    .replace(/^pix\s+(enviado|recebido|credito|debito|cred|deb)\s*[-–:]\s*/i, '')
-    .replace(/^pix\s*(enviado|recebido|credito|debito|cred|deb)\s+/i, '')
-    .replace(/^pix\s*[-–:]\s*/i, '')
-    .replace(/^pix\s+/i, '')
-    .trim();
-  return semPrefixo.length > 0 && semPrefixo !== normalizada.trim() ? semPrefixo : null;
+// Termos de meio de pagamento que aparecem em qualquer PIX/TED e não identificam a contraparte
+const TERMOS_GENERICOS_PAGAMENTO = new Set([
+  'pix', 'ted', 'doc', 'tef', 'transf', 'transferencia', 'trans',
+  'enviado', 'enviada', 'env', 'recebido', 'recebida', 'rec', 'receb',
+  'pelo', 'pela', 'via', 'para', 'p', 'qr', 'qrs', 'qrcode', 'code', 'chave',
+  'pag', 'pagto', 'pgto', 'pagamento', 'pagamentos', 'transacao', 'ltda', 'eireli', 'agendado', 'agendamento',
+  'cred', 'credito', 'deb', 'debito', 'saida', 'entrada',
+  'cpf', 'cnpj', 'ag', 'agencia', 'cc', 'conta', 'banco',
+]);
+
+/**
+ * Retorna só as palavras que identificam a contraparte do lançamento
+ * (nome do recebedor/pagador, estabelecimento), descartando termos genéricos
+ * de pagamento e pedaços de CPF/CNPJ/conta/data.
+ */
+export function extrairTermosIdentificadores(descricao: string): string[] {
+  return normalizarTexto(descricao)
+    // Itaú cola a data no nome truncado ("PIX TRANSF ALEXAND20/09"): separa letra de número
+    .replace(/([a-z])(\d)/g, '$1 $2')
+    .replace(/(\d)([a-z])/g, '$1 $2')
+    .split(' ')
+    // mantém iniciais soltas: diferenciam "Katia A" de "Katia B"
+    .filter((w) => w.length >= 1)
+    .filter((w) => !TERMOS_GENERICOS_PAGAMENTO.has(w))
+    // números são data, CPF/CNPJ, agência ou conta — nunca identificam a contraparte
+    .filter((w) => !/^\d+$/.test(w));
+}
+
+export function ehPix(descricao: string): boolean {
+  return /\bpix\b/.test(normalizarTexto(descricao));
+}
+
+/** Similaridade (Jaccard) entre os termos identificadores de duas descrições. */
+export function similaridadeDescricao(termosA: string[], termosB: string[]): number {
+  const a = new Set(termosA);
+  const b = new Set(termosB);
+  if (a.size === 0 || b.size === 0) return 0;
+  let intersecao = 0;
+  a.forEach((w) => { if (b.has(w)) intersecao++; });
+  return intersecao / (a.size + b.size - intersecao);
 }
 
 export function categorizarPorRegras(descricao: string): SugestaoCategoria {
@@ -682,7 +713,7 @@ export function categorizarPorRegras(descricao: string): SugestaoCategoria {
       grupo: 'Alimentação',
       subgrupo: 'Delivery',
     },
-    'cafe|lanchonete|lanche': {
+    'cafe|cafeteria|lanchonete|lanche|padaria|panificadora': {
       grupo: 'Alimentação',
       subgrupo: 'Café/Lanches',
     },
@@ -708,7 +739,7 @@ export function categorizarPorRegras(descricao: string): SugestaoCategoria {
       subgrupo: 'Pedágio',
     },
 
-    'farmacia|droga|drogasil|raia|pague menos': {
+    'farmacia|droga|drogaria|drogasil|raia|drogaraia|pague menos': {
       grupo: 'Saúde',
       subgrupo: 'Medicamentos',
     },
@@ -886,22 +917,26 @@ export function categorizarPorRegras(descricao: string): SugestaoCategoria {
     },
   };
 
+  // PIX: a descrição inteira é dominada por termos genéricos ("transferencia enviada pelo pix")
+  // e por nomes de pessoas/CPF, então as regras só olham a contraparte e por palavra inteira
+  // (evita "Luzia" → luz, "Timóteo" → tim).
+  if (ehPix(descricao)) {
+    const contraparte = extrairTermosIdentificadores(descricao).join(' ');
+    if (!contraparte) return categorizarPorHeuristica(descricao);
+
+    for (const [padrao, categoria] of Object.entries(palavrasChave)) {
+      if (new RegExp(`(?:^|\\s)(?:${padrao})(?=\\s|$)`, 'i').test(contraparte)) {
+        return { ...categoria, confianca: 'media', fonte: 'regra_generica' };
+      }
+    }
+    // Contraparte não bateu em nenhuma regra: deixa sem categoria para o usuário decidir
+    return { grupo: 'Outros', subgrupo: 'Não categorizado', confianca: 'baixa', fonte: 'fallback' };
+  }
+
   for (const [padrao, categoria] of Object.entries(palavrasChave)) {
     if (new RegExp(padrao, 'i').test(normalizada)) {
       return { ...categoria, confianca: 'media', fonte: 'regra_generica' };
     }
-  }
-
-  // Para PIX: tenta as keyword rules no conteúdo após o prefixo (ex: "PIX Enviado - Padaria X" → testa "padaria x")
-  const conteudoPix = extrairConteudoPix(normalizada);
-  if (conteudoPix) {
-    for (const [padrao, categoria] of Object.entries(palavrasChave)) {
-      if (new RegExp(padrao, 'i').test(conteudoPix)) {
-        return { ...categoria, confianca: 'media', fonte: 'regra_generica' };
-      }
-    }
-    // Conteúdo pós-PIX não bateu em nenhuma regra: deixa sem categoria para o usuário decidir
-    return { grupo: 'Outros', subgrupo: 'Não categorizado', confianca: 'baixa', fonte: 'fallback' };
   }
 
   return categorizarPorHeuristica(descricao);

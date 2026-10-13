@@ -18,7 +18,9 @@ import { useNavigation } from '@react-navigation/native';
 import { supabase } from '../../lib/supabase';
 import {
   categorizarPorRegras,
+  extrairTermosIdentificadores,
   normalizarTexto,
+  similaridadeDescricao,
   type SugestaoCategoria,
   type TransacaoImportada,
   type TipoTransacao,
@@ -151,22 +153,31 @@ function isPagamentoEfetuado(descricao: any) {
   );
 }
 
+// Mesmo limiar usado ao propagar categoria para lançamentos similares na edição
+const SIMILARIDADE_HISTORICO_MIN = 0.6;
+
 function sugerirCategoria(
   descricao: string,
   historicoExato: Map<string, { categoriaId: string }>,
-  historicoLista: Array<{ desc: string; categoriaId: string }>
+  historicoLista: Array<{ termos: string[]; categoriaId: string }>
 ): { categoriaId: string | null; confianca: SugestaoCategoria['confianca']; fonte: SugestaoCategoria['fonte'] } {
   const descNorm = normalizarTexto(descricao);
 
   const exata = historicoExato.get(descNorm);
   if (exata) return { categoriaId: exata.categoriaId, confianca: 'alta', fonte: 'historico_exato' };
 
+  // Compara só os termos que identificam a contraparte: comparar o início da descrição
+  // fazia todo "pix enviado ..." herdar a categoria do primeiro PIX do histórico.
+  const termos = extrairTermosIdentificadores(descricao);
+  let melhor: { categoriaId: string; score: number } | null = null;
   for (const h of historicoLista) {
-    if (h.desc.length >= 8 && descNorm.length >= 8) {
-      if (h.desc.includes(descNorm.substring(0, 10)) || descNorm.includes(h.desc.substring(0, 10))) {
-        return { categoriaId: h.categoriaId, confianca: 'media', fonte: 'historico_similar' };
-      }
+    const score = similaridadeDescricao(termos, h.termos);
+    if (score >= SIMILARIDADE_HISTORICO_MIN && (!melhor || score > melhor.score)) {
+      melhor = { categoriaId: h.categoriaId, score };
     }
+  }
+  if (melhor) {
+    return { categoriaId: melhor.categoriaId, confianca: 'media', fonte: 'historico_similar' };
   }
 
   const sug = categorizarPorRegras(descricao);
@@ -186,7 +197,7 @@ function montarLinhasPreview(
   }
 
   const historicoExato = new Map<string, { categoriaId: string }>();
-  const historicoLista: Array<{ desc: string; categoriaId: string }> = [];
+  const historicoLista: Array<{ termos: string[]; categoriaId: string }> = [];
 
   for (const h of historico) {
     const desc = normalizarTexto(h.descricao_normalizada || '');
@@ -198,8 +209,10 @@ function montarLinhasPreview(
     const cat = mapCatByGrupoSub.get(key);
     if (!cat) continue;
 
-    historicoExato.set(desc, { categoriaId: cat.id });
-    historicoLista.push({ desc, categoriaId: cat.id });
+    // Histórico vem do mais recente para o mais antigo: a categorização mais recente prevalece
+    if (!historicoExato.has(desc)) historicoExato.set(desc, { categoriaId: cat.id });
+    const termos = extrairTermosIdentificadores(desc);
+    if (termos.length > 0) historicoLista.push({ termos, categoriaId: cat.id });
   }
 
   const base = (transacoes || []).filter((t: any) => {
