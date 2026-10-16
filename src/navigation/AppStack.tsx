@@ -12,6 +12,7 @@ import ContasCartoesScreen from '../screens/mais/ContasCartoesScreen';
 import CategoriasScreen from '../screens/mais/CategoriasScreen';
 import CategoriasRegrasScreen from '../screens/mais/CategoriasRegrasScreen';
 import ConfiguracoesScreen from '../screens/mais/ConfiguracoesScreen';
+import AlterarSenhaScreen from '../screens/mais/AlterarSenhaScreen';
 
 export type AppStackParamList = {
   Tabs: undefined;
@@ -28,6 +29,7 @@ export type AppStackParamList = {
   Categorias: undefined;
   CategoriasRegras: undefined;
   Configuracoes: undefined;
+  AlterarSenha: undefined;
   CapturarVoz: undefined;
   PendentesVoz: undefined;
 };
@@ -85,6 +87,12 @@ export default function AppStack() {
         name="Configuracoes"
         component={ConfiguracoesScreen}
         options={{ title: 'Configurações' }}
+      />
+
+      <Stack.Screen
+        name="AlterarSenha"
+        component={AlterarSenhaScreen}
+        options={{ title: 'Alterar senha' }}
       />
 
       <Stack.Screen

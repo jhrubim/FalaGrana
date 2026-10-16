@@ -2,9 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, View } from 'react-native';
 import { Session } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { supabase } from '../lib/supabase';
+import { abertoPorLinkDeSenha, supabase } from '../lib/supabase';
 import AuthStack from './AuthStack';
 import AppStack from './AppStack';
+import DefinirNovaSenhaScreen from '../screens/auth/DefinirNovaSenhaScreen';
 
 const LAST_ACTIVE_KEY = '@falagrana:last_active';
 // Exige novo login após 7 dias sem abrir o app
@@ -13,6 +14,8 @@ const SESSION_TIMEOUT_MS = 3 * 24 * 60 * 60 * 1000;
 export default function RootNavigator() {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
+  // Sessão aberta pelo link de troca de senha: mostra a tela de nova senha antes do app
+  const [definindoSenha, setDefinindoSenha] = useState(abertoPorLinkDeSenha);
 
   // Ref para acessar a sessão atual sem criar closures stale nos handlers de AppState
   const sessionRef = useRef<Session | null>(null);
@@ -44,8 +47,10 @@ export default function RootNavigator() {
       }
     });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, newSession) => {
-      if (mounted) setSession(newSession ?? null);
+    const { data: listener } = supabase.auth.onAuthStateChange((event, newSession) => {
+      if (!mounted) return;
+      setSession(newSession ?? null);
+      if (event === 'PASSWORD_RECOVERY') setDefinindoSenha(true);
     });
 
     return () => {
@@ -78,6 +83,19 @@ export default function RootNavigator() {
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
         <ActivityIndicator size="large" />
       </View>
+    );
+  }
+
+  if (session && definindoSenha) {
+    return (
+      <DefinirNovaSenhaScreen
+        onConcluido={() => setDefinindoSenha(false)}
+        onCancelar={() => {
+          // O link abriu uma sessão sem senha: ao desistir, encerra para não deixar o app logado
+          setDefinindoSenha(false);
+          supabase.auth.signOut().catch(() => {});
+        }}
+      />
     );
   }
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -9,8 +9,9 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { supabase } from '../../lib/supabase';
+import { erroLinkDeEmail, supabase } from '../../lib/supabase';
 import { useLoginLockout } from '../../hooks/useLoginLockout';
+import { useEsqueciSenha } from '../../hooks/useEsqueciSenha';
 
 function validarEmail(email: string): boolean {
   const re = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -29,6 +30,16 @@ export default function LoginScreen() {
   const [erroTela, setErroTela] = useState<string | null>(null);
 
   const { isLocked, countdown, attemptsLeft, onFailedAttempt, onSuccess } = useLoginLockout();
+  const esqueciSenha = useEsqueciSenha();
+
+  // Link de troca de senha expirado ou já usado: avisa e limpa o hash da URL
+  useEffect(() => {
+    if (!erroLinkDeEmail) return;
+    setErroTela('Esse link de troca de senha expirou ou já foi usado. Solicite um novo em "Esqueci minha senha".');
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, []);
 
   const emailTratado = useMemo(() => email.trim().toLowerCase(), [email]);
   const senhaTratada = useMemo(() => senha.trim(), [senha]);
@@ -87,8 +98,14 @@ export default function LoginScreen() {
     }
   };
 
-  const handleEsqueciSenha = () => {
-    setErroTela('Recuperação de senha será habilitada na próxima etapa.');
+  const handleEsqueciSenha = async () => {
+    setErroTela(null);
+    if (!emailValido) {
+      esqueciSenha.limpar();
+      setErroTela('Digite seu e-mail no campo acima e toque em "Esqueci minha senha".');
+      return;
+    }
+    await esqueciSenha.enviar(emailTratado);
   };
 
   return (
@@ -113,9 +130,18 @@ export default function LoginScreen() {
           )}
 
           {/* Erro genérico */}
-          {!isLocked && erroTela ? (
+          {!isLocked && (erroTela || esqueciSenha.erro) ? (
             <View style={styles.errorBox}>
-              <Text style={styles.errorBoxText}>{erroTela}</Text>
+              <Text style={styles.errorBoxText}>{erroTela || esqueciSenha.erro}</Text>
+            </View>
+          ) : null}
+
+          {esqueciSenha.enviado ? (
+            <View style={styles.successBox}>
+              <Text style={styles.successBoxText}>
+                Se houver uma conta com esse e-mail, você vai receber um link para definir uma nova
+                senha. Ele vale por 1 hora. Confira também a caixa de spam.
+              </Text>
             </View>
           ) : null}
 
@@ -134,6 +160,7 @@ export default function LoginScreen() {
               onChangeText={(v) => {
                 setEmail(v);
                 if (erroTela) setErroTela(null);
+                if (esqueciSenha.erro || esqueciSenha.enviado) esqueciSenha.limpar();
               }}
               editable={!loading && !isLocked}
               returnKeyType="next"
@@ -207,7 +234,7 @@ export default function LoginScreen() {
 
           <Pressable
             onPress={handleEsqueciSenha}
-            disabled={loading}
+            disabled={loading || esqueciSenha.enviando}
             style={({ pressed }) => [
               styles.linkButton,
               pressed && !loading ? styles.linkButtonPressed : null,
@@ -215,7 +242,9 @@ export default function LoginScreen() {
             accessibilityRole="button"
             accessibilityLabel="Esqueci minha senha"
           >
-            <Text style={styles.linkText}>Esqueci minha senha</Text>
+            <Text style={styles.linkText}>
+              {esqueciSenha.enviando ? 'Enviando link...' : 'Esqueci minha senha'}
+            </Text>
           </Pressable>
 
           <Text style={styles.securityNote}>
@@ -302,6 +331,21 @@ const styles = StyleSheet.create({
     color: '#f87171',
     fontSize: 13,
     fontWeight: '500',
+  },
+  successBox: {
+    backgroundColor: 'rgba(74,222,128,0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(74,222,128,0.3)',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  successBoxText: {
+    color: '#4ade80',
+    fontSize: 13,
+    fontWeight: '500',
+    lineHeight: 19,
   },
   fieldBlock: {
     marginBottom: 12,

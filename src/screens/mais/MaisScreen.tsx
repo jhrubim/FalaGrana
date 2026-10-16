@@ -36,6 +36,11 @@ export default function MaisScreen() {
         <Text style={styles.itemArrow}>›</Text>
       </TouchableOpacity>
 
+      <TouchableOpacity style={styles.item} onPress={() => navigation.navigate('AlterarSenha')} accessibilityLabel="Alterar senha">
+        <Text style={styles.itemText}>Alterar senha</Text>
+        <Text style={styles.itemArrow}>›</Text>
+      </TouchableOpacity>
+
       <TouchableOpacity style={styles.item} onPress={() => navigation.navigate('Configuracoes')} accessibilityLabel="Configurações">
         <Text style={styles.itemText}>Configurações</Text>
         <Text style={styles.itemArrow}>›</Text>
