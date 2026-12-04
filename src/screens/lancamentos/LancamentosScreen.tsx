@@ -414,15 +414,28 @@ export default function LancamentosScreen() {
   }, []);
 
   const carregarLancamentos = useCallback(async (grupoId: string) => {
-    const { data, error } = await supabase
-      .from('transacoes')
-      .select('id,transferencia_id,grupo_id,data_caixa,data_despesa,conta_id,descricao,valor,grupo,subgrupo,status,origem,tipo,categoria_id,eh_parcela,parcela_numero,total_parcelas,created_at')
-      .eq('grupo_id', grupoId)
-      .order('data_despesa', { ascending: false })
-      .order('created_at', { ascending: false })
-      .limit(2000);
-    if (error) throw new Error(error.message);
-    setLancamentos((data || []) as Lancamento[]);
+    // Pagina até trazer tudo: o servidor limita cada resposta (~1000 linhas) e um .limit() fixo
+    // cortava lançamentos antigos (ex.: parcelas com data_despesa antiga e data_caixa recente),
+    // deixando totais por data de caixa menores que o real.
+    const PAGE = 1000;
+    const MAX_PAGES = 50;
+    const todos: Lancamento[] = [];
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const from = page * PAGE;
+      const { data, error } = await supabase
+        .from('transacoes')
+        .select('id,transferencia_id,grupo_id,data_caixa,data_despesa,conta_id,descricao,valor,grupo,subgrupo,status,origem,tipo,categoria_id,eh_parcela,parcela_numero,total_parcelas,created_at')
+        .eq('grupo_id', grupoId)
+        .order('data_despesa', { ascending: false })
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false }) // desempate para paginação estável
+        .range(from, from + PAGE - 1);
+      if (error) throw new Error(error.message);
+      const rows = (data || []) as Lancamento[];
+      todos.push(...rows);
+      if (rows.length < PAGE) break;
+    }
+    setLancamentos(todos);
   }, []);
 
   const carregarTela = useCallback(async () => {
