@@ -14,7 +14,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { supabase } from '../../lib/supabase';
 import { AppStackParamList } from '../../navigation/AppStack';
-import { importarExtratoTexto } from '../../utils/importacaoExtrato';
+import { ehFaturaComTitularidade, importarExtratoTexto, juntarCelulasMultilinha } from '../../utils/importacaoExtrato';
 import { getImportacaoPreviewPayload, setImportacaoPreviewPayload } from '../../utils/importacaoPreviewSession';
 import { fg } from '../../theme/fgTheme';
 import {
@@ -344,7 +344,12 @@ export default function ImportarScreen() {
 
     try {
       const corte = truncarExtratoAposMarcador(textoExtrato);
-      const san = sanitizarDescricaoNoExtrato(corte.textoUtil);
+      // Fatura estruturada (Titularidade): une células com quebra de linha e NÃO passa pelo
+      // sanitizador de descrição, que reescreveria linhas partidas e perderia o lançamento.
+      const faturaEstruturada = ehFaturaComTitularidade(corte.textoUtil);
+      const san = faturaEstruturada
+        ? { texto: juntarCelulasMultilinha(corte.textoUtil), alteradas: 0 }
+        : sanitizarDescricaoNoExtrato(corte.textoUtil);
       const textoNormalizado = normalizarValores1CasaDecimal(san.texto);
 
       const resultado = importarExtratoTexto(textoNormalizado);

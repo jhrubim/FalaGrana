@@ -501,6 +501,47 @@ function parseCartaoPtBr(texto: string): TransacaoImportada[] {
  */
 const RE_TITULARIDADE = /^(titular|adicional)$/i;
 
+/** True se o texto é uma fatura com a coluna Titularidade (formato estruturado). */
+export function ehFaturaComTitularidade(texto: string): boolean {
+  return /(^|[\t;])\s*(Titular|Adicional)\s*([\t;]|$)/im.test(texto || '');
+}
+
+/**
+ * O Excel envolve em aspas as células com quebra de linha (ex.: "USD 11,86⏎(cotação R$ 5,33)"),
+ * o que parte um lançamento em duas linhas. Junta de volta, no máximo 3 linhas por célula
+ * (para uma aspa solta nunca engolir o restante do texto).
+ */
+export function juntarCelulasMultilinha(texto: string): string {
+  const aspas = (s: string) => (s.match(/"/g) || []).length;
+  const linhas = String(texto || '').split('\n');
+  const out: string[] = [];
+
+  for (let i = 0; i < linhas.length; i++) {
+    const atual = linhas[i].replace(/\r$/, '');
+    if (aspas(atual) % 2 === 0) {
+      out.push(atual);
+      continue;
+    }
+    let junto = atual;
+    let fim = -1;
+    for (let j = i + 1; j < linhas.length && j <= i + 3; j++) {
+      junto += ' ' + linhas[j].replace(/\r$/, '');
+      if (aspas(junto) % 2 === 0) {
+        fim = j;
+        break;
+      }
+    }
+    if (fim >= 0) {
+      out.push(junto);
+      i = fim;
+    } else {
+      out.push(atual); // não fechou: deixa como está
+    }
+  }
+
+  return out.join('\n');
+}
+
 function parseCartaoTitularidade(texto: string): TransacaoImportada[] {
   const transacoes: TransacaoImportada[] = [];
 
@@ -509,7 +550,10 @@ function parseCartaoTitularidade(texto: string): TransacaoImportada[] {
     if (!linha.trim()) continue;
 
     const delim = linha.includes('\t') ? '\t' : ';';
-    const col = linha.split(delim).map((p) => p.trim());
+    const col = linha.split(delim).map((p) => p.replace(/"/g, '').trim());
+
+    // Colar do Excel pode trazer colunas vazias antes da data (tab inicial): descarta-as
+    while (col.length > 0 && col[0] === '') col.shift();
 
     const idxT = col.findIndex((c) => RE_TITULARIDADE.test(c));
     if (idxT < 3) continue;
@@ -603,7 +647,7 @@ const PARSERS: Record<string, ParserDef> = {
   // Antes dos demais: as linhas têm "Titular"/"Adicional" entre colunas e confundiriam o parser do Itaú
   cartaoTitularidade: {
     nome: 'Cartão com titularidade',
-    detectar: (texto) => /(^|[\t;])\s*(Titular|Adicional)\s*([\t;]|$)/im.test(texto),
+    detectar: ehFaturaComTitularidade,
     parse: parseCartaoTitularidade,
   },
   nubank: {
@@ -674,7 +718,9 @@ export function importarExtratoTexto(textoBruto: string): ResultadoImportacao {
   // própria estrutura, então NÃO passa pelo filtro de palavras-chave. Esse filtro descartava
   // compras legítimas cujo nome contém "bradesco", ".com", "next", "stone" etc.
   const estruturado = PARSERS.cartaoTitularidade.detectar(textoBruto);
-  const textoFiltrado = estruturado ? textoBruto : FiltroLinhas.filtrarTexto(textoBruto);
+  const textoFiltrado = estruturado
+    ? juntarCelulasMultilinha(textoBruto)
+    : FiltroLinhas.filtrarTexto(textoBruto);
   const linhasFiltradas = textoFiltrado ? textoFiltrado.split('\n').length : 0;
 
   const formatoDetectado = estruturado
