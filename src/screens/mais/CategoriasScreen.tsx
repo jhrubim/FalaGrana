@@ -69,7 +69,7 @@ export default function CategoriasScreen() {
   });
 
   const [filtroAtivas, setFiltroAtivas] = useState<'todas' | 'ativas' | 'inativas'>('todas');
-  const [filtroTipo, setFiltroTipo] = useState<'todos' | Categoria['tipo']>('todos');
+  const [filtroTipo, setFiltroTipo] = useState<'todos' | TipoForm>('todos');
   const [filtroGrupo, setFiltroGrupo] = useState<string>('todos');
   const [busca, setBusca] = useState('');
 
@@ -178,15 +178,18 @@ export default function CategoriasScreen() {
     if (filtroAtivas === 'ativas') lista = lista.filter((c) => c.ativa);
     if (filtroAtivas === 'inativas') lista = lista.filter((c) => !c.ativa);
 
-    if (filtroTipo !== 'todos') lista = lista.filter((c) => c.tipo === filtroTipo);
+    // tipo null = "Desp/Rec" (ambos), conforme gravado no salvar
+    if (filtroTipo !== 'todos') {
+      lista = lista.filter((c) => (filtroTipo === 'ambos' ? c.tipo === null : c.tipo === filtroTipo));
+    }
 
     if (busca.trim()) {
       const termo = busca.trim().toLowerCase();
       lista = lista.filter(
         (c) =>
-          c.grupo.toLowerCase().includes(termo) ||
-          c.subgrupo.toLowerCase().includes(termo) ||
-          c.tipo.toLowerCase().includes(termo)
+          (c.grupo ?? '').toLowerCase().includes(termo) ||
+          (c.subgrupo ?? '').toLowerCase().includes(termo) ||
+          (c.tipo ?? 'desp/rec').toLowerCase().includes(termo)
       );
     }
 
@@ -553,7 +556,7 @@ export default function CategoriasScreen() {
                                 : styles.typeDespesa,
                             ]}
                           >
-                            <Text style={styles.typeBadgeText}>{cat.tipo}</Text>
+                            <Text style={styles.typeBadgeText}>{cat.tipo ?? 'desp/rec'}</Text>
                           </View>
                         </View>
 

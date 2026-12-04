@@ -197,12 +197,12 @@ function FiltroChip({ label, active, onPress }: { label: string; active: boolean
   );
 }
 
-function SectionHeader({ label, receita, despesa }: { label: string; receita: number; despesa: number }) {
-  const saldo = receita - despesa;
+function SectionHeader({ label, receita, despesa, transferencia = 0 }: { label: string; receita: number; despesa: number; transferencia?: number }) {
+  const saldo = receita - despesa + transferencia;
   return (
     <View style={styles.sectionHeader}>
       <Text style={styles.sectionHeaderLabel}>{label}</Text>
-      {(receita > 0 || despesa > 0) && (
+      {(receita > 0 || despesa > 0 || transferencia !== 0) && (
         <Text style={[styles.sectionHeaderSaldo, { color: saldo >= 0 ? fg.colors.accent : fg.colors.danger }]}>
           {saldo >= 0 ? '+' : ''}{formatMoney(saldo)}
         </Text>
@@ -536,20 +536,22 @@ export default function LancamentosScreen() {
   }, [lancamentos, dataInicio, dataFim, filtroTipo, filtroStatus, filtroContaId, filtroGrupo, filtroSubgrupo, busca, mapaContas, getDataFiltro, ordenacao]);
 
   const grupos = useMemo(() => {
-    const map = new Map<string, { items: Lancamento[]; receita: number; despesa: number }>();
+    const map = new Map<string, { items: Lancamento[]; receita: number; despesa: number; transferencia: number }>();
     for (const l of lancamentosFiltrados) {
       const data = getDataFiltro(l) || (l.created_at || '').slice(0, 10) || 'sem-data';
-      const prev = map.get(data) || { items: [], receita: 0, despesa: 0 };
+      const prev = map.get(data) || { items: [], receita: 0, despesa: 0, transferencia: 0 };
       const v = Math.abs(Number(l.valor || 0));
       if (l.tipo === 'receita') prev.receita += v;
       else if (l.tipo === 'despesa') prev.despesa += v;
+      // Transferência tem valor com sinal (+ entrada / − saída): entra no total do dia
+      else if (l.tipo === 'transferencia') prev.transferencia += Number(l.valor || 0);
       prev.items.push(l);
       map.set(data, prev);
     }
     return Array.from(map.entries())
-      .sort(([a], [b]) => b.localeCompare(a))
+      .sort(([a], [b]) => (ordenacao === 'data_asc' ? a.localeCompare(b) : b.localeCompare(a)))
       .map(([data, val]) => ({ data, label: formatDiaLabel(data), ...val }));
-  }, [lancamentosFiltrados, getDataFiltro]);
+  }, [lancamentosFiltrados, getDataFiltro, ordenacao]);
 
   const resumo = useMemo(() => {
     let receita = 0, despesa = 0;
@@ -945,7 +947,7 @@ export default function LancamentosScreen() {
         ) : (
           grupos.map((grupo) => (
             <View key={grupo.data}>
-              <SectionHeader label={grupo.label} receita={grupo.receita} despesa={grupo.despesa} />
+              <SectionHeader label={grupo.label} receita={grupo.receita} despesa={grupo.despesa} transferencia={grupo.transferencia} />
               <View style={styles.card}>
                 {grupo.items.map((item, idx) => {
                   const conta = item.conta_id ? (mapaContas.get(item.conta_id)?.nome || 'Conta') : 'Conta';
