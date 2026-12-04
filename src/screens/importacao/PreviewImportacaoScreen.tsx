@@ -1014,8 +1014,8 @@ export default function PreviewImportacaoScreen() {
       return;
     }
 
-    // ── Matching com lançamentos pendentes de voz ──────────────────────────────
-    // Busca entradas origem='voz', status='pendente' do período ± 5 dias
+    // ── Matching com lançamentos pendentes (previsões) ─────────────────────────
+    // Busca entradas status='pendente' (voz ou lançamento manual/previsão) do período ± 7 dias
     const dataPadded = (base: string, dias: number) => {
       const d = new Date(base + 'T12:00:00');
       d.setDate(d.getDate() + dias);
@@ -1023,10 +1023,11 @@ export default function PreviewImportacaoScreen() {
     };
     const { data: vozPendentes } = await supabase
       .from('transacoes')
-      .select('id, tipo, valor, data_despesa, conta_id')
+      .select('id, tipo, valor, data_despesa, conta_id, origem, categoria_id, grupo, subgrupo')
       .eq('grupo_id', (payload as any).grupoId)
-      .eq('origem', 'voz')
+      .in('origem', ['voz', 'manual'])
       .eq('status', 'pendente')
+      .is('transferencia_id', null)
       .gte('data_despesa', dataPadded(dataMin, -7))
       .lte('data_despesa', dataPadded(dataMax, 7));
 
@@ -1037,27 +1038,38 @@ export default function PreviewImportacaoScreen() {
 
     for (let ri = 0; ri < registrosFinal.length; ri++) {
       const r = registrosFinal[ri] as any;
-      const bestIdx = vozDisponivel.findIndex((v) => {
-        if (!v.tipo || v.tipo !== r.tipo) return false;
-        // Se a captura de voz indicou uma conta, ela deve bater com a importação
-        if (v.conta_id && v.conta_id !== contaImportacao) return false;
-        const valDiff = Math.abs(Number(v.valor || 0) - Number(r.valor || 0));
-        const valOk = Number(r.valor || 0) > 0 && valDiff / Number(r.valor) <= 0.15;
-        if (!valOk) return false;
+      // Escolhe o melhor candidato (menor diferença de valor, depois de data), não o primeiro
+      let bestIdx = -1;
+      let bestScore = Infinity;
+      vozDisponivel.forEach((v, vi) => {
+        if (!v.tipo || v.tipo !== r.tipo) return;
+        // Se o lançamento indicou uma conta, ela deve bater com a importação
+        if (v.conta_id && v.conta_id !== contaImportacao) return;
+        const valR = Number(r.valor || 0);
+        const valDiffPct = Math.abs(Number(v.valor || 0) - valR) / (valR || 1);
+        if (!(valR > 0) || valDiffPct > 0.15) return;
         const dtV = new Date((v.data_despesa ?? '') + 'T12:00:00').getTime();
         const dtR = new Date((r.data_despesa ?? '') + 'T12:00:00').getTime();
         const daysDiff = Math.abs(dtV - dtR) / 86400000;
-        return daysDiff <= 5;
+        if (!(daysDiff <= 5)) return;
+        const score = valDiffPct * 100 + daysDiff;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = vi;
+        }
       });
 
       if (bestIdx !== -1) {
         const voz = vozDisponivel[bestIdx];
+        // Se a linha importada ficou sem categoria útil, mantém a categoria da previsão
+        const importadaPendente = !r.categoria_id || (catOutros && r.categoria_id === catOutros.id);
+        const manterCategoriaPrevisao = importadaPendente && !!voz.categoria_id;
         vozAtualizacoes.push({
           id: voz.id,
           patch: {
-            categoria_id: r.categoria_id,
-            grupo: r.grupo,
-            subgrupo: r.subgrupo,
+            categoria_id: manterCategoriaPrevisao ? voz.categoria_id : r.categoria_id,
+            grupo: manterCategoriaPrevisao ? voz.grupo : r.grupo,
+            subgrupo: manterCategoriaPrevisao ? voz.subgrupo : r.subgrupo,
             descricao: r.descricao,
             descricao_normalizada: r.descricao_normalizada,
             valor: r.valor,
@@ -1065,7 +1077,7 @@ export default function PreviewImportacaoScreen() {
             data_caixa: r.data_caixa,
             conta_id: r.conta_id,
             status: 'confirmada',
-            origem: 'voz+importacao',
+            origem: voz.origem === 'voz' ? 'voz+importacao' : 'importacao',
           },
         });
         vozDisponivel.splice(bestIdx, 1);
