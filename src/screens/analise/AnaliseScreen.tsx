@@ -9,7 +9,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import Svg, { Circle, G, Line, Path, Polyline, Rect, Text as SvgText } from 'react-native-svg';
+import Svg, { G, Line, Rect, Text as SvgText } from 'react-native-svg';
 import { useFocusEffect } from '@react-navigation/native';
 import { supabase } from '../../lib/supabase';
 import { fg } from '../../theme/fgTheme';
@@ -26,44 +26,49 @@ type Transacao = {
 };
 
 type GrupoAtivo = { grupo_id: string; nome_grupo: string };
-type PeriodoMode = '3m' | '6m' | '1a' | 'total';
+type PerguntaId = 'sobra' | 'normal' | 'onde' | 'fecha';
 
 interface DualBarData { label: string; receita: number; despesa: number }
 interface HBarItem    { label: string; value: number; pct: number; color: string }
-interface LineData    { name: string; color: string; points: number[] }
-interface HeatRow     { monthLabel: string; weeks: number[] }
+interface MesAgg      { receita: number; despesa: number; porCategoria: Map<string, number> }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const ymdStr = (d: Date) => d.toISOString().slice(0, 10);
-
-function calcRange(mode: PeriodoMode): { ini: string; fim: string } {
-  const hoje = new Date();
-  if (mode === 'total') return { ini: '', fim: '' };
-  if (mode === '1a') return { ini: `${hoje.getFullYear()}-01-01`, fim: ymdStr(hoje) };
-  const months = mode === '3m' ? 3 : 6;
-  const start = new Date(hoje.getFullYear(), hoje.getMonth() - months + 1, 1);
-  return { ini: ymdStr(start), fim: ymdStr(hoje) };
-}
+const ymdStr = (d: Date) => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
 
 const fmoney = (v: number) =>
   Math.abs(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const fmoneyK = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(0)}k` : Math.round(v).toString());
+const fsigned = (v: number) => `${v < 0 ? '-' : '+'}${fmoney(v)}`;
 
 const MESES_SHORT = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
-const LINE_COLORS = ['#4ade80', '#60a5fa', '#f59e0b'];
+const MESES_LONG = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 
-const PERIODO_OPTIONS: Array<{ mode: PeriodoMode; label: string }> = [
-  { mode: '3m',    label: '3 meses'  },
-  { mode: '6m',    label: '6 meses'  },
-  { mode: '1a',    label: 'Este ano' },
-  { mode: 'total', label: 'Tudo'     },
-];
+/** Soma `delta` meses a uma chave 'AAAA-MM'. */
+function shiftMes(key: string, delta: number): string {
+  const y = parseInt(key.slice(0, 4), 10);
+  const m = parseInt(key.slice(5, 7), 10) - 1 + delta;
+  const d = new Date(y, m, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+const labelMes = (key: string) =>
+  `${MESES_LONG[parseInt(key.slice(5, 7), 10) - 1]} ${key.slice(0, 4)}`;
+
+const pctVar = (atual: number, anterior: number): number | null =>
+  anterior > 0 ? ((atual - anterior) / anterior) * 100 : null;
+
+const aggVazio = (): MesAgg => ({ receita: 0, despesa: 0, porCategoria: new Map() });
 
 // ─── SVG Charts ───────────────────────────────────────────────────────────────
 
-/** 1. Barras duplas: receita (verde) vs despesa (vermelho) por mês */
-function DualBarChart({ data, width }: { data: DualBarData[]; width: number }) {
+/** Barras duplas: receita (verde) vs despesa (vermelho) por mês; mês selecionado em destaque */
+function DualBarChart({ data, width, destaque }: { data: DualBarData[]; width: number; destaque: number }) {
   const c = fg.colors;
   const H = 180, PL = 44, PR = 8, PT = 12, PB = 24;
   const chartW = width - PL - PR;
@@ -94,21 +99,22 @@ function DualBarChart({ data, width }: { data: DualBarData[]; width: number }) {
 
       {data.map((d, i) => {
         const cx = PL + groupW * i + groupW / 2;
-        const neg = d.despesa > d.receita;
+        const ativo = i === destaque;
         return (
           <G key={i}>
             <Rect
               x={cx - barW - 1} y={sy(d.receita)} width={barW}
               height={(d.receita / maxV) * chartH} rx={3}
-              fill={neg ? `${c.accent}44` : c.accent}
+              fill={ativo ? c.accent : `${c.accent}55`}
             />
             <Rect
               x={cx + 1} y={sy(d.despesa)} width={barW}
               height={(d.despesa / maxV) * chartH} rx={3}
-              fill={neg ? c.danger : `${c.danger}44`}
+              fill={ativo ? c.danger : `${c.danger}55`}
             />
             <SvgText x={cx} y={H - 5} textAnchor="middle" fontSize={9}
-              fill={neg ? c.danger : c.muted}>
+              fontWeight={ativo ? '700' : '400'}
+              fill={ativo ? c.text : c.muted}>
               {d.label}
             </SvgText>
           </G>
@@ -118,7 +124,7 @@ function DualBarChart({ data, width }: { data: DualBarData[]; width: number }) {
   );
 }
 
-/** 2. Barras horizontais: pareto de categorias */
+/** Barras horizontais: para onde foi o dinheiro */
 function HBarChart({ data, width }: { data: HBarItem[]; width: number }) {
   const c = fg.colors;
   const rowH = 30, PL = 90, PR = 38, PT = 4;
@@ -151,180 +157,57 @@ function HBarChart({ data, width }: { data: HBarItem[]; width: number }) {
   );
 }
 
-/** 3. Taxa de poupança: barras positivas/negativas por mês */
-function SavingsChart({ data, width }: { data: Array<{ label: string; rate: number }>; width: number }) {
-  const c = fg.colors;
-  const H = 120, PL = 34, PR = 8, PT = 10, PB = 20;
-  const chartW = width - PL - PR;
-  const chartH = H - PT - PB;
-  const midY = PT + chartH / 2;
-  const maxAbs = Math.max(...data.map(d => Math.abs(d.rate)), 0.05);
-  const n = data.length;
-  const barW = Math.min((chartW / n) * 0.55, 28);
+// ─── Pergunta (acordeão) ──────────────────────────────────────────────────────
 
-  return (
-    <Svg width={width} height={H}>
-      <Line x1={PL} y1={midY} x2={width - PR} y2={midY} stroke={c.border} strokeWidth={1} />
-      <SvgText x={PL - 3} y={PT + 3.5} textAnchor="end" fontSize={8} fill={c.accent}>
-        +{(maxAbs * 100).toFixed(0)}%
-      </SvgText>
-      <SvgText x={PL - 3} y={H - PB} textAnchor="end" fontSize={8} fill={c.danger}>
-        -{(maxAbs * 100).toFixed(0)}%
-      </SvgText>
-
-      {data.map((d, i) => {
-        const cx = PL + (chartW / n) * i + chartW / n / 2;
-        const pos = d.rate >= 0;
-        const barH = Math.max((Math.abs(d.rate) / maxAbs) * (chartH / 2), 2);
-        const barY = pos ? midY - barH : midY;
-        const labelY = pos ? barY - 4 : barY + barH + 10;
-        return (
-          <G key={i}>
-            <Rect x={cx - barW / 2} y={barY} width={barW} height={barH} rx={3}
-              fill={pos ? c.accent : c.danger} />
-            <SvgText x={cx} y={H - 5} textAnchor="middle" fontSize={9}
-              fill={pos ? c.muted : c.danger}>{d.label}</SvgText>
-            <SvgText x={cx} y={labelY} textAnchor="middle" fontSize={8}
-              fill={pos ? c.accent : c.danger}>
-              {`${pos ? '+' : ''}${(d.rate * 100).toFixed(0)}%`}
-            </SvgText>
-          </G>
-        );
-      })}
-    </Svg>
-  );
+interface PerguntaProps {
+  pergunta: string;
+  resposta: string;
+  respostaColor: string;
+  aberta: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+  styles: ReturnType<typeof makeStyles>;
 }
 
-/** 4. Multi-line: evolução de top categorias */
-function MultiLineChart({ lines, xLabels, width }: { lines: LineData[]; xLabels: string[]; width: number }) {
-  const c = fg.colors;
-  const H = 165, PL = 44, PR = 58, PT = 12, PB = 22;
-  const chartW = width - PL - PR;
-  const chartH = H - PT - PB;
-  const n = xLabels.length;
-  if (!n || !lines.length) return null;
-
-  const allVals = lines.flatMap(l => l.points);
-  const maxV = Math.max(...allVals, 1);
-  const xPos = (i: number) => PL + (i / Math.max(n - 1, 1)) * chartW;
-  const yPos = (v: number) => PT + chartH - (v / maxV) * chartH;
-
-  return (
-    <Svg width={width} height={H}>
-      {([0, 0.5, 1] as const).map((f, i) => (
-        <G key={i}>
-          <Line x1={PL} y1={PT + chartH * (1 - f)} x2={PL + chartW} y2={PT + chartH * (1 - f)}
-            stroke={c.border} strokeWidth={0.5} />
-          {f > 0 && (
-            <SvgText x={PL - 3} y={PT + chartH * (1 - f) + 3.5}
-              textAnchor="end" fontSize={8} fill={c.muted}>
-              {fmoneyK(maxV * f)}
-            </SvgText>
-          )}
-        </G>
-      ))}
-
-      {lines.map((line, li) => {
-        const pts = line.points.map((v, i) => `${xPos(i).toFixed(1)},${yPos(v).toFixed(1)}`).join(' ');
-        const lastX = xPos(n - 1);
-        const lastY = yPos(line.points[n - 1] ?? 0);
-        return (
-          <G key={li}>
-            <Polyline points={pts} fill="none" stroke={line.color}
-              strokeWidth={2.5} strokeLinejoin="round" strokeLinecap="round" />
-            {line.points.map((v, i) => (
-              <Circle key={i} cx={xPos(i)} cy={yPos(v)} r={3.5} fill={line.color} />
-            ))}
-            <SvgText x={lastX + 6} y={lastY + 4} fontSize={9} fill={line.color}>
-              {line.name.length > 9 ? line.name.slice(0, 8) + '…' : line.name}
-            </SvgText>
-          </G>
-        );
-      })}
-
-      {xLabels.map((lbl, i) => (
-        <SvgText key={i} x={xPos(i)} y={H - 5} textAnchor="middle" fontSize={9} fill={c.muted}>
-          {lbl}
-        </SvgText>
-      ))}
-    </Svg>
-  );
-}
-
-/** 5. Heatmap: semanas × meses */
-function WeekHeatmap({ data, width }: { data: HeatRow[]; width: number }) {
-  const c = fg.colors;
-  const n = data.length;
-  if (!n) return null;
-
-  const labelW = 32, gap = 4, cols = 4;
-  const cellW = Math.floor((width - labelW - gap * (cols - 1)) / cols);
-  const cellH = 22;
-  const H = n * (cellH + gap) + 22;
-  const allVals = data.flatMap(d => d.weeks);
-  const maxV = Math.max(...allVals, 1);
-
-  return (
-    <Svg width={width} height={H}>
-      {['S1', 'S2', 'S3', 'S4'].map((w, wi) => (
-        <SvgText key={wi}
-          x={labelW + wi * (cellW + gap) + cellW / 2}
-          y={13} textAnchor="middle" fontSize={9} fill={c.muted}>
-          {w}
-        </SvgText>
-      ))}
-
-      {data.map((row, ri) => (
-        <G key={ri}>
-          <SvgText
-            x={labelW - 4}
-            y={20 + ri * (cellH + gap) + cellH / 2 + 3.5}
-            textAnchor="end" fontSize={9} fill={c.muted}>
-            {row.monthLabel}
-          </SvgText>
-          {row.weeks.map((v, wi) => {
-            const t = v / maxV;
-            const x = labelW + wi * (cellW + gap);
-            const y = 20 + ri * (cellH + gap);
-            return (
-              <G key={wi}>
-                <Rect x={x} y={y} width={cellW} height={cellH} rx={4}
-                  fill={`rgba(74,222,128,${(0.06 + t * 0.52).toFixed(2)})`} />
-                {t > 0.38 && (
-                  <SvgText x={x + cellW / 2} y={y + cellH / 2 + 3.5}
-                    textAnchor="middle" fontSize={8} fill={c.accent}>
-                    {fmoneyK(v)}
-                  </SvgText>
-                )}
-              </G>
-            );
-          })}
-        </G>
-      ))}
-    </Svg>
-  );
-}
+const Pergunta = ({ pergunta, resposta, respostaColor, aberta, onToggle, children, styles: s }: PerguntaProps) => (
+  <View style={s.card}>
+    <Pressable
+      onPress={onToggle}
+      accessibilityRole="button"
+      accessibilityLabel={`${pergunta} ${resposta}`}
+      accessibilityState={{ expanded: aberta }}
+      style={s.perguntaHead}
+    >
+      <View style={{ flex: 1 }}>
+        <Text style={s.eye}>{pergunta}</Text>
+        <Text style={[s.resposta, { color: respostaColor }]}>{resposta}</Text>
+      </View>
+      <Text style={s.chevron}>{aberta ? '▾' : '▸'}</Text>
+    </Pressable>
+    {aberta ? <View style={s.perguntaBody}>{children}</View> : null}
+  </View>
+);
 
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 
 export default function AnaliseScreen() {
   const { width: screenW } = useWindowDimensions();
-  const chartW = screenW - 40;
   const c = fg.colors;
+  const containerW = Math.min(screenW, 960);
+  const chartW = containerW - 40 - 32;
 
-  const [loading, setLoading]           = useState(true);
-  const [refreshing, setRefreshing]     = useState(false);
-  const [transacoes, setTransacoes]     = useState<Transacao[]>([]);
-  const [grupoAtivo, setGrupoAtivo]     = useState<GrupoAtivo | null>(null);
-  const [periodoMode, setPeriodoMode]   = useState<PeriodoMode>('6m');
+  const hoje = new Date();
+  const mesAtualKey = ymdStr(hoje).slice(0, 7);
 
-  // Refs para useFocusEffect (evita stale closure)
-  const grupoIdRef  = useRef<string | null>(null);
-  const rangeRef    = useRef(calcRange('6m'));
+  const [loading, setLoading]       = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [transacoes, setTransacoes] = useState<Transacao[]>([]);
+  const [mesSel, setMesSel]         = useState<string>(mesAtualKey);
+  const [aberta, setAberta]         = useState<PerguntaId | null>('sobra');
 
-  useEffect(() => { grupoIdRef.current = grupoAtivo?.grupo_id ?? null; }, [grupoAtivo]);
+  const grupoIdRef = useRef<string | null>(null);
 
-  // ── Fetch helpers ─────────────────────────────────────────────────────────
+  // ── Fetch ─────────────────────────────────────────────────────────────────
 
   const fetchGrupo = useCallback(async (): Promise<GrupoAtivo> => {
     const { data: { user } } = await supabase.auth.getUser();
@@ -342,23 +225,23 @@ export default function AnaliseScreen() {
     return { grupo_id: g.grupo_id, nome_grupo: g.grupos_financeiros?.nome ?? 'Meu grupo' };
   }, []);
 
-  const fetchTransacoes = useCallback(async (
-    grupoId: string, ini: string, fim: string
-  ): Promise<Transacao[]> => {
+  // Janela fixa: ano anterior + ano atual até hoje (cobre 12 meses de gráfico e comparativos)
+  const fetchTransacoes = useCallback(async (grupoId: string): Promise<Transacao[]> => {
     const PAGE = 1000;
-    const hoje = ymdStr(new Date());
+    const fim = ymdStr(new Date());
+    const ini = `${new Date().getFullYear() - 1}-01-01`;
     let all: Transacao[] = [];
     let from = 0;
     while (true) {
-      let q = supabase
+      const { data, error } = await supabase
         .from('transacoes')
         .select('id,tipo,valor,data_despesa,grupo,status')
         .eq('grupo_id', grupoId)
         .in('tipo', ['despesa', 'receita'])
+        .gte('data_despesa', ini)
+        .lte('data_despesa', fim)
         .order('data_despesa', { ascending: true })
         .range(from, from + PAGE - 1);
-      if (ini && fim) q = q.gte('data_despesa', ini).lte('data_despesa', fim).lte('data_despesa', hoje);
-      const { data, error } = await q;
       if (error) throw error;
       all = all.concat((data || []) as Transacao[]);
       if (!data || data.length < PAGE) break;
@@ -367,42 +250,23 @@ export default function AnaliseScreen() {
     return all;
   }, []);
 
-  // ── Load helpers ──────────────────────────────────────────────────────────
-
-  const loadTransacoes = useCallback(async (gid: string, ini: string, fim: string) => {
-    try {
-      const txs = await fetchTransacoes(gid, ini, fim);
-      setTransacoes(txs);
-    } catch (e) {
-      console.error('AnaliseScreen.loadTransacoes:', e);
-    }
-  }, [fetchTransacoes]);
-
-  // ── Period change: set mode + fetch immediately ───────────────────────────
-
-  const aplicarPeriodo = useCallback((mode: PeriodoMode) => {
-    setPeriodoMode(mode);
-    const range = calcRange(mode);
-    rangeRef.current = range;
+  const recarregar = useCallback(async () => {
     const gid = grupoIdRef.current;
     if (!gid) return;
-    setLoading(true);
-    loadTransacoes(gid, range.ini, range.fim).finally(() => setLoading(false));
-  }, [loadTransacoes]);
-
-  // ── Initial mount ─────────────────────────────────────────────────────────
+    try {
+      setTransacoes(await fetchTransacoes(gid));
+    } catch (e) {
+      console.error('AnaliseScreen.recarregar:', e);
+    }
+  }, [fetchTransacoes]);
 
   useEffect(() => {
     (async () => {
       setLoading(true);
       try {
         const grupo = await fetchGrupo();
-        setGrupoAtivo(grupo);
         grupoIdRef.current = grupo.grupo_id;
-        const range = calcRange('6m');
-        rangeRef.current = range;
-        const txs = await fetchTransacoes(grupo.grupo_id, range.ini, range.fim);
-        setTransacoes(txs);
+        setTransacoes(await fetchTransacoes(grupo.grupo_id));
       } catch (e) {
         console.error('AnaliseScreen.mount:', e);
       } finally {
@@ -411,197 +275,186 @@ export default function AnaliseScreen() {
     })();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Reload on focus ───────────────────────────────────────────────────────
-
-  useFocusEffect(useCallback(() => {
-    const gid = grupoIdRef.current;
-    if (!gid) return;
-    const { ini, fim } = rangeRef.current;
-    loadTransacoes(gid, ini, fim);
-  }, [loadTransacoes]));
-
-  // ── Refresh pull ──────────────────────────────────────────────────────────
+  useFocusEffect(useCallback(() => { recarregar(); }, [recarregar]));
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    const gid = grupoIdRef.current;
-    if (gid) await loadTransacoes(gid, rangeRef.current.ini, rangeRef.current.fim);
+    await recarregar();
     setRefreshing(false);
-  }, [loadTransacoes]);
+  }, [recarregar]);
 
-  // ─── Computed Data ─────────────────────────────────────────────────────────
+  // ─── Dados derivados ──────────────────────────────────────────────────────
 
-  const mesesData = useMemo(() => {
-    const map = new Map<string, { receita: number; despesa: number }>();
+  const porMes = useMemo(() => {
+    const map = new Map<string, MesAgg>();
     for (const t of transacoes) {
       const k = (t.data_despesa || '').slice(0, 7);
       if (!k) continue;
-      const cur = map.get(k) ?? { receita: 0, despesa: 0 };
+      const agg = map.get(k) ?? aggVazio();
       const v = Math.abs(Number(t.valor || 0));
       const tipo = (t.tipo || '').toLowerCase();
-      if (tipo === 'receita') cur.receita += v;
-      else if (tipo === 'despesa') cur.despesa += v;
-      map.set(k, cur);
+      if (tipo === 'receita') agg.receita += v;
+      else if (tipo === 'despesa') {
+        agg.despesa += v;
+        const g = (t.grupo || 'Sem categoria').trim() || 'Sem categoria';
+        agg.porCategoria.set(g, (agg.porCategoria.get(g) || 0) + v);
+      }
+      map.set(k, agg);
     }
-    return Array.from(map.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([k, d]) => {
-        const m = parseInt(k.slice(5, 7), 10) - 1;
-        const y = parseInt(k.slice(0, 4), 10);
-        return {
-          key: k,
-          label: `${MESES_SHORT[m]}/${String(y).slice(2)}`,
-          shortLabel: MESES_SHORT[m],
-          ...d,
-          resultado: d.receita - d.despesa,
-        };
-      });
+    return map;
   }, [transacoes]);
 
-  const totais = useMemo(() => {
-    const receita = mesesData.reduce((s, d) => s + d.receita, 0);
-    const despesa = mesesData.reduce((s, d) => s + d.despesa, 0);
-    return { receita, despesa, resultado: receita - despesa };
-  }, [mesesData]);
+  const primeiroMes = useMemo(() => {
+    const keys = Array.from(porMes.keys()).sort();
+    return keys[0] ?? mesAtualKey;
+  }, [porMes, mesAtualKey]);
+
+  const aggDe = useCallback((key: string) => porMes.get(key) ?? aggVazio(), [porMes]);
+
+  const isAtual = mesSel === mesAtualKey;
+  const podeVoltar = mesSel > primeiroMes;
+  const podeAvancar = mesSel < mesAtualKey;
+
+  const cur = aggDe(mesSel);
+  const prev = aggDe(shiftMes(mesSel, -1));
+  const sobra = cur.receita - cur.despesa;
+  const taxa = cur.receita > 0 ? (sobra / cur.receita) * 100 : null;
+  const temMovimento = cur.receita > 0 || cur.despesa > 0;
+
+  const varReceita = pctVar(cur.receita, prev.receita);
+  const varDespesa = pctVar(cur.despesa, prev.despesa);
+
+  // Projeção só faz sentido no mês corrente
+  const projecao = useMemo(() => {
+    if (!isAtual || cur.despesa <= 0) return null;
+    const diasPassados = hoje.getDate();
+    const diasTotal = new Date(hoje.getFullYear(), hoje.getMonth() + 1, 0).getDate();
+    const mediaDia = cur.despesa / diasPassados;
+    const projetado = mediaDia * diasTotal;
+    const anteriores = [1, 2, 3]
+      .map((i) => aggDe(shiftMes(mesSel, -i)).receita)
+      .filter((r) => r > 0);
+    const recEstimada = anteriores.length > 0
+      ? anteriores.reduce((s, r) => s + r, 0) / anteriores.length
+      : cur.receita;
+    return {
+      mediaDia, projetado, recEstimada,
+      resultado: recEstimada - projetado,
+      vsAnterior: pctVar(projetado, prev.despesa),
+      diasPassados, diasTotal,
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAtual, cur.despesa, cur.receita, prev.despesa, mesSel, aggDe]);
+
+  // "Gastando mais que o normal?": mês (ou projeção) vs média dos 3 meses anteriores
+  const normal = useMemo(() => {
+    const anteriores = [1, 2, 3]
+      .map((i) => aggDe(shiftMes(mesSel, -i)).despesa)
+      .filter((d) => d > 0);
+    if (anteriores.length === 0) return null;
+    const media = anteriores.reduce((s, d) => s + d, 0) / anteriores.length;
+    const referencia = projecao ? projecao.projetado : cur.despesa;
+    return { media, referencia, pct: pctVar(referencia, media), meses: anteriores.length };
+  }, [mesSel, aggDe, projecao, cur.despesa]);
+
+  // Categorias que mais subiram vs mês anterior
+  const subidas = useMemo(() => {
+    const out: Array<{ nome: string; delta: number }> = [];
+    cur.porCategoria.forEach((valor, nome) => {
+      const antes = prev.porCategoria.get(nome) || 0;
+      const delta = valor - antes;
+      if (antes > 0 && delta > 0) out.push({ nome, delta });
+    });
+    return out.sort((a, b) => b.delta - a.delta).slice(0, 3);
+  }, [cur, prev]);
 
   const categoriaData = useMemo((): HBarItem[] => {
-    const map = new Map<string, number>();
-    let total = 0;
-    for (const t of transacoes) {
-      if ((t.tipo || '').toLowerCase() !== 'despesa') continue;
-      const g = (t.grupo || 'Sem categoria').trim() || 'Sem categoria';
-      const v = Math.abs(Number(t.valor || 0));
-      map.set(g, (map.get(g) || 0) + v);
-      total += v;
-    }
+    const total = cur.despesa;
     if (!total) return [];
-    const arr = Array.from(map.entries())
-      .sort(([, a], [, b]) => b - a)
-      .map(([label, value], i) => ({
-        label, value,
-        pct: (value / total) * 100,
-        color: [c.accent, '#60a5fa', '#f59e0b', '#a78bfa'][i] ?? `${c.accent}44`,
-      }));
-    const top = arr.slice(0, 7);
-    const rest = arr.slice(7).reduce((s, x) => s + x.value, 0);
-    if (rest > 0) top.push({ label: 'Outros', value: rest, pct: (rest / total) * 100, color: `${c.muted}66` });
-    return top;
-  }, [transacoes, c.accent, c.muted]);
-
-  const paretoN = useMemo(() => {
-    let cum = 0, n = 0;
-    for (const cat of categoriaData) {
-      if (cat.label === 'Outros') continue;
-      cum += cat.pct; n++;
-      if (cum >= 80) break;
-    }
-    return { n, cum: cum.toFixed(0) };
-  }, [categoriaData]);
-
-  const taxasPoupanca = useMemo(
-    () => mesesData.map(d => ({
-      label: d.shortLabel,
-      rate: d.receita > 0 ? (d.receita - d.despesa) / d.receita : 0,
-    })),
-    [mesesData]
-  );
-
-  const taxaMedia = useMemo(() => {
-    if (!taxasPoupanca.length) return 0;
-    return taxasPoupanca.reduce((s, d) => s + d.rate, 0) / taxasPoupanca.length;
-  }, [taxasPoupanca]);
-
-  const topCatTrend = useMemo(() => {
-    const top3 = categoriaData.filter(c => c.label !== 'Outros').slice(0, 3);
-    if (!top3.length || mesesData.length < 2) return { lines: [], xLabels: [] };
-    const catMonth = new Map<string, Map<string, number>>();
-    for (const t of transacoes) {
-      if ((t.tipo || '').toLowerCase() !== 'despesa') continue;
-      const g = (t.grupo || 'Sem categoria').trim() || 'Sem categoria';
-      if (!top3.find(x => x.label === g)) continue;
-      const k = (t.data_despesa || '').slice(0, 7);
-      if (!k) continue;
-      if (!catMonth.has(g)) catMonth.set(g, new Map());
-      const m = catMonth.get(g)!;
-      m.set(k, (m.get(k) || 0) + Math.abs(Number(t.valor || 0)));
-    }
-    const monthKeys = mesesData.map(d => d.key);
-    const lines: LineData[] = top3.map((cat, i) => ({
-      name: cat.label,
-      color: LINE_COLORS[i],
-      points: monthKeys.map(k => catMonth.get(cat.label)?.get(k) || 0),
+    const arr = Array.from(cur.porCategoria.entries()).sort(([, a], [, b]) => b - a);
+    const top = arr.slice(0, 5).map(([label, value]) => ({
+      label, value, pct: (value / total) * 100, color: c.accent,
     }));
-    return { lines, xLabels: mesesData.map(d => d.shortLabel) };
-  }, [categoriaData, transacoes, mesesData]);
+    const rest = arr.slice(5).reduce((s, [, v]) => s + v, 0);
+    if (rest > 0) top.push({ label: 'Outros', value: rest, pct: (rest / total) * 100, color: `${c.muted}88` });
+    return top;
+  }, [cur, c.accent, c.muted]);
 
-  const heatmapData = useMemo((): HeatRow[] =>
-    mesesData.map(mes => {
-      const weeks = [0, 0, 0, 0];
-      for (const t of transacoes) {
-        if ((t.tipo || '').toLowerCase() !== 'despesa') continue;
-        const dt = t.data_despesa || '';
-        if (!dt.startsWith(mes.key)) continue;
-        const day = parseInt(dt.slice(8, 10), 10);
-        weeks[Math.min(Math.floor((day - 1) / 7), 3)] += Math.abs(Number(t.valor || 0));
-      }
-      return { monthLabel: mes.shortLabel, weeks };
-    })
-  , [transacoes, mesesData]);
+  // Últimos 12 meses terminando no mês selecionado
+  const serie12 = useMemo(() => {
+    const out: DualBarData[] = [];
+    for (let i = 11; i >= 0; i--) {
+      const k = shiftMes(mesSel, -i);
+      const a = aggDe(k);
+      out.push({ label: MESES_SHORT[parseInt(k.slice(5, 7), 10) - 1], receita: a.receita, despesa: a.despesa });
+    }
+    return out;
+  }, [mesSel, aggDe]);
 
-  const projecao = useMemo(() => {
-    const hoje = new Date();
-    const curMesKey = ymdStr(hoje).slice(0, 7);
-    const curMes = mesesData.find(m => m.key === curMesKey);
-    if (!curMes) return null;
-    const daysPassed = hoje.getDate();
-    const daysTotal = new Date(hoje.getFullYear(), hoje.getMonth() + 1, 0).getDate();
-    const avgDia = curMes.despesa / daysPassed;
-    const projetado = avgDia * daysTotal;
-    const rec3 = mesesData.slice(-3).reduce((s, m) => s + m.receita, 0) /
-      Math.max(mesesData.slice(-3).length, 1);
-    const anterior = mesesData[mesesData.length - 2];
-    return {
-      avgDia, projetado, rec3,
-      resultado: rec3 - projetado,
-      vsAnterior: anterior ? ((projetado - anterior.despesa) / anterior.despesa) * 100 : null,
-      daysPassed, daysTotal,
-    };
-  }, [mesesData]);
+  const mesesPositivos = serie12.filter((d) => d.receita > 0 && d.receita >= d.despesa).length;
+  const mesesComDados = serie12.filter((d) => d.receita > 0 || d.despesa > 0).length;
 
-  // ─── Render ────────────────────────────────────────────────────────────────
+  const alternar = (id: PerguntaId) => setAberta((prevId) => (prevId === id ? null : id));
+
+  // ─── Render ───────────────────────────────────────────────────────────────
 
   const s = makeStyles(c);
-  const hasMeses = mesesData.length > 0;
+
+  const respostaNormalFinal = (() => {
+    if (!normal || normal.pct === null) return 'Sem histórico para comparar';
+    if (normal.pct > 10) return `Sim, ${normal.pct.toFixed(0)}% acima do normal`;
+    if (normal.pct < -10) return `Não, ${Math.abs(normal.pct).toFixed(0)}% abaixo do normal`;
+    return 'Dentro do normal';
+  })();
+  const corNormal = !normal || normal.pct === null
+    ? c.muted
+    : normal.pct > 10 ? c.danger : normal.pct < -10 ? c.accent : c.text;
+
+  const top3 = categoriaData.filter((x) => x.label !== 'Outros').slice(0, 3);
+  const respostaOnde = top3.length > 0
+    ? top3.map((x) => `${x.label} ${x.pct.toFixed(0)}%`).join(' · ')
+    : 'Sem gastos no mês';
+
+  const deltaTag = (v: number | null, bomQuandoSobe: boolean) => {
+    if (v === null) return null;
+    const bom = bomQuandoSobe ? v >= 0 : v <= 0;
+    return (
+      <Text style={[s.delta, { color: bom ? c.accent : c.danger }]}>
+        {v >= 0 ? '▲' : '▼'} {Math.abs(v).toFixed(0)}% vs mês anterior
+      </Text>
+    );
+  };
 
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: c.bg }}
       contentContainerStyle={s.container}
-      refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={c.accent} />
-      }
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={c.accent} />}
       showsVerticalScrollIndicator={false}
     >
-      {/* Seletor de período */}
-      <View style={s.periodRow}>
-        {PERIODO_OPTIONS.map(opt => {
-          const active = periodoMode === opt.mode;
-          return (
-            <Pressable
-              key={opt.mode}
-              onPress={() => aplicarPeriodo(opt.mode)}
-              accessibilityRole="button"
-              accessibilityLabel={opt.label}
-              accessibilityState={{ selected: active }}
-              style={[s.chip, active && s.chipActive]}
-            >
-              <Text style={[s.chipLabel, active && s.chipLabelActive]}>{opt.label}</Text>
-            </Pressable>
-          );
-        })}
+      {/* Navegação de mês */}
+      <View style={s.mesRow}>
+        <Pressable
+          onPress={() => podeVoltar && setMesSel(shiftMes(mesSel, -1))}
+          disabled={!podeVoltar}
+          accessibilityRole="button"
+          accessibilityLabel="Mês anterior"
+          style={[s.navBtn, !podeVoltar && s.navBtnOff]}
+        >
+          <Text style={s.navTxt}>‹</Text>
+        </Pressable>
+        <Text style={s.mesLabel}>{labelMes(mesSel)}</Text>
+        <Pressable
+          onPress={() => podeAvancar && setMesSel(shiftMes(mesSel, 1))}
+          disabled={!podeAvancar}
+          accessibilityRole="button"
+          accessibilityLabel="Próximo mês"
+          style={[s.navBtn, !podeAvancar && s.navBtnOff]}
+        >
+          <Text style={s.navTxt}>›</Text>
+        </Pressable>
       </View>
 
-      {/* Loading */}
       {loading && (
         <View style={s.loadingBox}>
           <ActivityIndicator size="large" color={c.accent} />
@@ -609,46 +462,57 @@ export default function AnaliseScreen() {
         </View>
       )}
 
-      {!loading && !hasMeses && (
+      {!loading && !temMovimento && (
         <View style={s.loadingBox}>
-          <Text style={s.loadingText}>Nenhum lançamento no período</Text>
+          <Text style={s.loadingText}>Nenhum lançamento em {labelMes(mesSel)}</Text>
         </View>
       )}
 
-      {!loading && hasMeses && (
+      {!loading && temMovimento && (
         <>
-          {/* KPIs rápidos */}
-          <View style={s.kpiRow}>
-            {([
-              { label: 'Receita',   val: totais.receita,    color: c.accent },
-              { label: 'Gastos',    val: totais.despesa,    color: c.danger },
-              { label: 'Resultado', val: totais.resultado,  color: totais.resultado >= 0 ? c.accent : c.danger },
-            ] as const).map(k => (
-              <View key={k.label} style={s.kpi}>
-                <Text style={s.kpiLabel}>{k.label}</Text>
-                <Text style={[s.kpiVal, { color: k.color }]} numberOfLines={1} adjustsFontSizeToFit>
-                  {k.val < 0 ? '-' : ''}{fmoney(k.val)}
-                </Text>
-              </View>
-            ))}
+          {/* Veredito do mês */}
+          <View style={[s.hero, { borderColor: sobra >= 0 ? c.borderSoft : `${c.danger}66` }]}>
+            <Text style={s.eye}>{isAtual ? 'ATÉ AGORA NESTE MÊS' : 'RESULTADO DO MÊS'}</Text>
+            <Text style={[s.heroVal, { color: sobra >= 0 ? c.accent : c.danger }]} numberOfLines={1} adjustsFontSizeToFit>
+              {sobra >= 0 ? 'Sobrou ' : 'Faltou '}{fmoney(sobra)}
+            </Text>
+            <Text style={s.heroSub}>
+              {taxa !== null
+                ? sobra >= 0
+                  ? `${taxa.toFixed(0)}% da receita ficou com você`
+                  : 'Os gastos passaram da receita'
+                : 'Sem receita lançada neste mês'}
+            </Text>
           </View>
 
-          {/* ── Visão 1: Fluxo Mensal ──────────────────────────────────── */}
-          <View style={s.card}>
-            <Text style={s.eye}>VISÃO 1 · FLUXO MENSAL</Text>
-            <Text style={s.cardTitle}>Receita vs Gastos por mês</Text>
-            <Text style={s.cardSub}>
-              <Text style={{ color: c.accent, fontWeight: '600' }}>
-                {mesesData.filter(d => d.resultado >= 0).length}
+          {/* Indicadores */}
+          <View style={s.kpiRow}>
+            <View style={s.kpi}>
+              <Text style={s.kpiLabel}>Receitas</Text>
+              <Text style={[s.kpiVal, { color: c.accent }]} numberOfLines={1} adjustsFontSizeToFit>
+                {fmoney(cur.receita)}
               </Text>
-              {' de '}{mesesData.length} meses com resultado positivo
-            </Text>
-            <View style={{ marginTop: 10 }}>
-              <DualBarChart
-                data={mesesData.map(d => ({ label: d.shortLabel, receita: d.receita, despesa: d.despesa }))}
-                width={chartW}
-              />
+              {deltaTag(varReceita, true)}
             </View>
+            <View style={s.kpi}>
+              <Text style={s.kpiLabel}>Gastos</Text>
+              <Text style={[s.kpiVal, { color: c.danger }]} numberOfLines={1} adjustsFontSizeToFit>
+                {fmoney(cur.despesa)}
+              </Text>
+              {deltaTag(varDespesa, false)}
+            </View>
+          </View>
+
+          {/* Perguntas */}
+          <Pergunta
+            styles={s}
+            pergunta="QUANTO SOBROU AO LONGO DO TEMPO?"
+            resposta={mesesComDados > 0 ? `${mesesPositivos} de ${mesesComDados} meses no azul` : 'Sem dados'}
+            respostaColor={mesesComDados > 0 && mesesPositivos >= mesesComDados / 2 ? c.accent : c.danger}
+            aberta={aberta === 'sobra'}
+            onToggle={() => alternar('sobra')}
+          >
+            <DualBarChart data={serie12} width={chartW} destaque={serie12.length - 1} />
             <View style={s.legend}>
               <View style={s.legendItem}>
                 <View style={[s.legendDot, { backgroundColor: c.accent }]} />
@@ -658,108 +522,100 @@ export default function AnaliseScreen() {
                 <View style={[s.legendDot, { backgroundColor: c.danger }]} />
                 <Text style={s.legendText}>Gastos</Text>
               </View>
+              <Text style={s.legendText}>Últimos 12 meses · mês selecionado em destaque</Text>
             </View>
-          </View>
+          </Pergunta>
 
-          {/* ── Visão 2: Pareto ────────────────────────────────────────── */}
-          {categoriaData.length > 0 && (
-            <View style={s.card}>
-              <Text style={s.eye}>VISÃO 2 · CONCENTRAÇÃO DE GASTOS</Text>
-              <Text style={s.cardTitle}>Pareto de categorias</Text>
-              <Text style={s.cardSub}>
-                <Text style={{ color: c.accent, fontWeight: '600' }}>{paretoN.n} categorias</Text>
-                {' respondem por '}
-                <Text style={{ color: c.accent, fontWeight: '600' }}>{paretoN.cum}%</Text>
-                {' dos gastos — foco aqui tem impacto direto'}
-              </Text>
-              <View style={{ marginTop: 12 }}>
-                <HBarChart data={categoriaData} width={chartW} />
-              </View>
-            </View>
-          )}
-
-          {/* ── Visão 3: Taxa de poupança ─────────────────────────────── */}
-          <View style={s.card}>
-            <Text style={s.eye}>VISÃO 3 · POUPANÇA</Text>
-            <Text style={s.cardTitle}>Taxa de poupança por mês</Text>
-            <Text style={s.cardSub}>
-              {'Média de '}
-              <Text style={{ color: taxaMedia >= 0 ? c.accent : c.danger, fontWeight: '600' }}>
-                {taxaMedia >= 0 ? '+' : ''}{(taxaMedia * 100).toFixed(1)}%
-              </Text>
-              {' do que entra fica no período'}
-            </Text>
-            <View style={{ marginTop: 10 }}>
-              <SavingsChart data={taxasPoupanca} width={chartW} />
-            </View>
-          </View>
-
-          {/* ── Visão 4: Tendência de categorias ──────────────────────── */}
-          {topCatTrend.lines.length >= 1 && mesesData.length >= 2 && (
-            <View style={s.card}>
-              <Text style={s.eye}>VISÃO 4 · TENDÊNCIA</Text>
-              <Text style={s.cardTitle}>Evolução das top categorias</Text>
-              <Text style={s.cardSub}>
-                Gastos mensais das{' '}
-                <Text style={{ color: c.accent, fontWeight: '600' }}>
-                  {topCatTrend.lines.length} maiores categorias
-                </Text>
-                {' ao longo do tempo'}
-              </Text>
-              <View style={{ marginTop: 10 }}>
-                <MultiLineChart lines={topCatTrend.lines} xLabels={topCatTrend.xLabels} width={chartW} />
-              </View>
-            </View>
-          )}
-
-          {/* ── Visão 5: Heatmap ──────────────────────────────────────── */}
-          {heatmapData.length >= 2 && (
-            <View style={s.card}>
-              <Text style={s.eye}>VISÃO 5 · PADRÃO TEMPORAL</Text>
-              <Text style={s.cardTitle}>Intensidade de gastos por semana</Text>
-              <Text style={s.cardSub}>
-                Identifica em qual semana do mês você gasta mais — útil para planejar boletos e compras
-              </Text>
-              <View style={{ marginTop: 12 }}>
-                <WeekHeatmap data={heatmapData} width={chartW} />
-              </View>
-            </View>
-          )}
-
-          {/* ── Visão 6: Projeção ─────────────────────────────────────── */}
-          {projecao && (
-            <View style={s.card}>
-              <Text style={s.eye}>VISÃO 6 · PROJEÇÃO</Text>
-              <Text style={s.cardTitle}>Mês atual ao ritmo atual</Text>
-              <Text style={s.cardSub}>
-                {projecao.daysPassed} de {projecao.daysTotal} dias — média de{' '}
-                <Text style={{ color: c.danger, fontWeight: '600' }}>
-                  {fmoney(projecao.avgDia)}/dia
-                </Text>
-              </Text>
+          <Pergunta
+            styles={s}
+            pergunta="ESTOU GASTANDO MAIS QUE O NORMAL?"
+            resposta={respostaNormalFinal}
+            respostaColor={corNormal}
+            aberta={aberta === 'normal'}
+            onToggle={() => alternar('normal')}
+          >
+            {normal ? (
               <View style={s.projGrid}>
-                {([
-                  { label: 'Gastos projetados', val: projecao.projetado, color: c.danger },
-                  { label: 'Resultado esperado', val: projecao.resultado, color: projecao.resultado >= 0 ? c.accent : c.danger },
-                  { label: 'Receita estimada', val: projecao.rec3, color: c.accent },
-                  projecao.vsAnterior !== null
-                    ? { label: 'vs. mês anterior', val: projecao.vsAnterior, color: projecao.vsAnterior <= 0 ? c.accent : c.danger, pct: true }
-                    : null,
-                ].filter(Boolean) as Array<{ label: string; val: number; color: string; pct?: boolean }>)
-                  .map(k => (
-                    <View key={k.label} style={s.projCard}>
-                      <Text style={s.projLabel}>{k.label}</Text>
-                      <Text style={[s.projVal, { color: k.color }]}>
-                        {k.pct
-                          ? `${k.val >= 0 ? '+' : ''}${k.val.toFixed(0)}%`
-                          : (k.val < 0 ? '-' : '') + fmoney(k.val)
-                        }
-                      </Text>
-                    </View>
-                  ))}
+                <View style={s.projCard}>
+                  <Text style={s.projLabel}>{projecao ? 'Projeção do mês' : 'Gastos do mês'}</Text>
+                  <Text style={[s.projVal, { color: c.danger }]}>{fmoney(normal.referencia)}</Text>
+                </View>
+                <View style={s.projCard}>
+                  <Text style={s.projLabel}>Média {normal.meses} meses anteriores</Text>
+                  <Text style={[s.projVal, { color: c.text }]}>{fmoney(normal.media)}</Text>
+                </View>
               </View>
-            </View>
-          )}
+            ) : (
+              <Text style={s.cardSub}>Ainda não há meses anteriores com gastos para comparar.</Text>
+            )}
+            {subidas.length > 0 ? (
+              <View style={{ marginTop: 14 }}>
+                <Text style={s.kpiLabel}>O que mais subiu vs mês anterior</Text>
+                {subidas.map((x) => (
+                  <View key={x.nome} style={s.subidaRow}>
+                    <Text style={s.subidaNome} numberOfLines={1}>{x.nome}</Text>
+                    <Text style={[s.subidaVal, { color: c.danger }]}>+{fmoney(x.delta)}</Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+          </Pergunta>
+
+          <Pergunta
+            styles={s}
+            pergunta="PARA ONDE FOI O DINHEIRO?"
+            resposta={respostaOnde}
+            respostaColor={c.text}
+            aberta={aberta === 'onde'}
+            onToggle={() => alternar('onde')}
+          >
+            {categoriaData.length > 0
+              ? <HBarChart data={categoriaData} width={chartW} />
+              : <Text style={s.cardSub}>Sem gastos neste mês.</Text>}
+          </Pergunta>
+
+          {projecao ? (
+            <Pergunta
+              styles={s}
+              pergunta="COMO O MÊS FECHA?"
+              resposta={`Gastos ~${fmoney(projecao.projetado)} · ${projecao.resultado >= 0 ? 'sobra' : 'falta'} ~${fmoney(projecao.resultado)}`}
+              respostaColor={projecao.resultado >= 0 ? c.accent : c.danger}
+              aberta={aberta === 'fecha'}
+              onToggle={() => alternar('fecha')}
+            >
+              <Text style={s.cardSub}>
+                Dia {projecao.diasPassados} de {projecao.diasTotal} · média de{' '}
+                <Text style={{ color: c.text, fontWeight: '600' }}>{fmoney(projecao.mediaDia)}/dia</Text>
+              </Text>
+              <View style={s.progTrack}>
+                <View style={[s.progFill, { width: `${(projecao.diasPassados / projecao.diasTotal) * 100}%` }]} />
+              </View>
+              <View style={s.projGrid}>
+                <View style={s.projCard}>
+                  <Text style={s.projLabel}>Gastos projetados</Text>
+                  <Text style={[s.projVal, { color: c.danger }]}>{fmoney(projecao.projetado)}</Text>
+                </View>
+                <View style={s.projCard}>
+                  <Text style={s.projLabel}>Receita estimada</Text>
+                  <Text style={[s.projVal, { color: c.accent }]}>{fmoney(projecao.recEstimada)}</Text>
+                </View>
+                <View style={s.projCard}>
+                  <Text style={s.projLabel}>Resultado esperado</Text>
+                  <Text style={[s.projVal, { color: projecao.resultado >= 0 ? c.accent : c.danger }]}>
+                    {fsigned(projecao.resultado)}
+                  </Text>
+                </View>
+                {projecao.vsAnterior !== null ? (
+                  <View style={s.projCard}>
+                    <Text style={s.projLabel}>Gastos vs mês anterior</Text>
+                    <Text style={[s.projVal, { color: projecao.vsAnterior <= 0 ? c.accent : c.danger }]}>
+                      {projecao.vsAnterior >= 0 ? '+' : ''}{projecao.vsAnterior.toFixed(0)}%
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            </Pergunta>
+          ) : null}
         </>
       )}
     </ScrollView>
@@ -774,27 +630,31 @@ function makeStyles(c: typeof fg.colors) {
       paddingHorizontal: 20,
       paddingTop: 16,
       paddingBottom: 48,
+      width: '100%',
+      maxWidth: 960,
+      alignSelf: 'center',
     },
-    periodRow: {
-      flexDirection: 'row',
-      gap: 6,
-      marginBottom: 16,
+    mesRow: {
+      flexDirection: 'row', alignItems: 'center',
+      justifyContent: 'space-between', marginBottom: 16,
     },
-    chip: {
-      flex: 1, alignItems: 'center', paddingVertical: 7,
-      borderRadius: 8, borderWidth: 1,
+    mesLabel: { fontSize: 18, fontWeight: '600', color: c.text },
+    navBtn: {
+      width: 40, height: 40, borderRadius: 12, borderWidth: 1,
+      alignItems: 'center', justifyContent: 'center',
       backgroundColor: c.surface, borderColor: c.border,
     },
-    chipActive: {
-      backgroundColor: c.elevated, borderColor: c.accent,
-    },
-    chipLabel: { fontSize: 11, fontWeight: '500', color: c.muted },
-    chipLabelActive: { color: c.accent },
-    loadingBox: {
-      alignItems: 'center', paddingVertical: 60,
-    },
+    navBtnOff: { opacity: 0.35 },
+    navTxt: { fontSize: 22, color: c.text, lineHeight: 24 },
+    loadingBox: { alignItems: 'center', paddingVertical: 60 },
     loadingText: { color: c.muted, fontSize: 13, marginTop: 12 },
-    kpiRow: { flexDirection: 'row', gap: 8, marginBottom: 14 },
+    hero: {
+      backgroundColor: c.elevated, borderWidth: 1,
+      borderRadius: 16, padding: 18, marginBottom: 12,
+    },
+    heroVal: { fontSize: 30, fontWeight: '700', marginTop: 4 },
+    heroSub: { fontSize: 13, color: c.muted, marginTop: 6 },
+    kpiRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
     kpi: {
       flex: 1, backgroundColor: c.surface,
       borderWidth: 1, borderColor: c.border,
@@ -804,19 +664,29 @@ function makeStyles(c: typeof fg.colors) {
       fontSize: 10, color: c.muted,
       letterSpacing: 0.5, textTransform: 'uppercase', marginBottom: 4,
     },
-    kpiVal: { fontSize: 13, fontWeight: '700' },
+    kpiVal: { fontSize: 17, fontWeight: '700' },
+    delta: { fontSize: 11, marginTop: 4 },
     card: {
       backgroundColor: c.surface, borderWidth: 1,
       borderColor: c.border, borderRadius: 14,
-      padding: 16, marginBottom: 12,
+      marginBottom: 10, overflow: 'hidden',
     },
+    perguntaHead: {
+      flexDirection: 'row', alignItems: 'center',
+      padding: 16, gap: 10,
+    },
+    perguntaBody: { paddingHorizontal: 16, paddingBottom: 16 },
     eye: {
       fontSize: 10, letterSpacing: 0.8,
       textTransform: 'uppercase', color: c.muted, marginBottom: 4,
     },
-    cardTitle: { fontSize: 15, fontWeight: '600', color: c.text, marginBottom: 4 },
+    resposta: { fontSize: 15, fontWeight: '600' },
+    chevron: { fontSize: 16, color: c.muted },
     cardSub: { fontSize: 12, color: c.muted, lineHeight: 17 },
-    legend: { flexDirection: 'row', gap: 16, marginTop: 8 },
+    legend: {
+      flexDirection: 'row', flexWrap: 'wrap', gap: 14,
+      marginTop: 8, alignItems: 'center',
+    },
     legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
     legendDot: { width: 10, height: 6, borderRadius: 3 },
     legendText: { fontSize: 10, color: c.muted },
@@ -833,5 +703,16 @@ function makeStyles(c: typeof fg.colors) {
       letterSpacing: 0.3, textTransform: 'uppercase', marginBottom: 4,
     },
     projVal: { fontSize: 16, fontWeight: '700' },
+    subidaRow: {
+      flexDirection: 'row', justifyContent: 'space-between',
+      paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: c.border,
+    },
+    subidaNome: { flex: 1, color: c.text, fontSize: 13 },
+    subidaVal: { fontSize: 13, fontWeight: '700' },
+    progTrack: {
+      height: 6, backgroundColor: c.border, borderRadius: 3,
+      marginTop: 10, overflow: 'hidden',
+    },
+    progFill: { height: 6, backgroundColor: c.accent, borderRadius: 3 },
   });
 }
