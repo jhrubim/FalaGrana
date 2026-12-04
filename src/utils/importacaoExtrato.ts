@@ -534,7 +534,6 @@ function parseCartaoTitularidade(texto: string): TransacaoImportada[] {
     // Parcelamento fica na descrição, como nas importações anteriores ("... Parcela 1 de 3")
     const parcela = col.slice(2, idxT).find((c) => /parcela\s+\d+\s+de\s+\d+/i.test(c));
     const descricao = [descBase, parcela].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-    if (FiltroLinhas.deveIgnorar(descricao)) continue;
 
     transacoes.push({
       data: converterData(dataStr),
@@ -670,10 +669,17 @@ export function importarExtratoTexto(textoBruto: string): ResultadoImportacao {
   }
 
   const linhasOriginais = textoBruto.split('\n').length;
-  const textoFiltrado = FiltroLinhas.filtrarTexto(textoBruto);
+
+  // Fatura estruturada (coluna Titularidade): cada linha de lançamento é identificada pela
+  // própria estrutura, então NÃO passa pelo filtro de palavras-chave. Esse filtro descartava
+  // compras legítimas cujo nome contém "bradesco", ".com", "next", "stone" etc.
+  const estruturado = PARSERS.cartaoTitularidade.detectar(textoBruto);
+  const textoFiltrado = estruturado ? textoBruto : FiltroLinhas.filtrarTexto(textoBruto);
   const linhasFiltradas = textoFiltrado ? textoFiltrado.split('\n').length : 0;
 
-  const formatoDetectado = detectarFormato(textoFiltrado || textoBruto);
+  const formatoDetectado = estruturado
+    ? { formato: 'cartaoTitularidade', nome: PARSERS.cartaoTitularidade.nome }
+    : detectarFormato(textoFiltrado || textoBruto);
   if (!formatoDetectado) {
     throw new Error('Formato não reconhecido.');
   }
