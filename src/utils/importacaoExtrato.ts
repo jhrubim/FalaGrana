@@ -6,6 +6,11 @@ export type TransacaoImportada = {
   descricao: string;
   valor: number; // pode vir negativo do parser
   tipo: TipoTransacaoImportada;
+  // Cartão de crédito (faturas com titularidade): opcionais, ausentes nos demais formatos
+  titularidade?: 'Titular' | 'Adicional' | null;
+  titularNome?: string | null;
+  cartaoTipo?: string | null; // ex.: "Físico", "Virtual recorrente"
+  cartaoNumero?: string | null; // como vem na fatura, ex.: "****5612"
 };
 
 export type ResultadoImportacao = {
@@ -489,6 +494,63 @@ function parseCartaoPtBr(texto: string): TransacaoImportada[] {
   return transacoes;
 }
 
+/**
+ * Fatura de cartão com colunas de titularidade (planilha colada do Excel ou CSV):
+ * Data | Lançamento | Parcelamento | Valor | Titularidade | Nome | Tipo do cartão | Número do cartão
+ * Valor positivo = compra (despesa); negativo = crédito/pagamento.
+ */
+const RE_TITULARIDADE = /^(titular|adicional)$/i;
+
+function parseCartaoTitularidade(texto: string): TransacaoImportada[] {
+  const transacoes: TransacaoImportada[] = [];
+
+  for (const linhaOriginal of texto.split('\n')) {
+    const linha = linhaOriginal.replace(/\r$/, '');
+    if (!linha.trim()) continue;
+
+    const delim = linha.includes('\t') ? '\t' : ';';
+    const col = linha.split(delim).map((p) => p.trim());
+
+    const idxT = col.findIndex((c) => RE_TITULARIDADE.test(c));
+    if (idxT < 3) continue;
+
+    const dataStr = col[0];
+    if (!/^\d{2}\/\d{2}\/\d{4}$/.test(dataStr)) continue;
+
+    const descBase = col[1];
+    if (!descBase) continue;
+
+    // Valor: última coluna antes de "Titularidade" que parece número (aceita "R$ 111,50" ou "R$" | "111,50")
+    let valor: number | null = null;
+    for (let i = idxT - 1; i >= 2; i--) {
+      const limpo = col[i].replace(/R\$/gi, '').replace(/\s/g, '');
+      if (/^-?(\d{1,3}(\.\d{3})*|\d+),\d{1,2}$/.test(limpo)) {
+        valor = parseFloat(limpo.replace(/\./g, '').replace(',', '.'));
+        break;
+      }
+    }
+    if (valor === null || Number.isNaN(valor) || valor === 0) continue;
+
+    // Parcelamento fica na descrição, como nas importações anteriores ("... Parcela 1 de 3")
+    const parcela = col.slice(2, idxT).find((c) => /parcela\s+\d+\s+de\s+\d+/i.test(c));
+    const descricao = [descBase, parcela].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    if (FiltroLinhas.deveIgnorar(descricao)) continue;
+
+    transacoes.push({
+      data: converterData(dataStr),
+      descricao,
+      valor,
+      tipo: valor < 0 ? 'receita' : 'despesa',
+      titularidade: /^adicional$/i.test(col[idxT]) ? 'Adicional' : 'Titular',
+      titularNome: col[idxT + 1] || null,
+      cartaoTipo: col[idxT + 2] || null,
+      cartaoNumero: col[idxT + 3] || null,
+    });
+  }
+
+  return transacoes;
+}
+
 function parseGenerico(texto: string): TransacaoImportada[] {
   const transacoes: TransacaoImportada[] = [];
   const linhas = FiltroLinhas.filtrar(texto.split('\n'));
@@ -538,6 +600,12 @@ const PARSERS: Record<string, ParserDef> = {
     nome: 'OFX',
     detectar: (texto) => /<OFX>|<BANKMSGSRSV1>|<STMTTRN>/i.test(texto),
     parse: parseOFX,
+  },
+  // Antes dos demais: as linhas têm "Titular"/"Adicional" entre colunas e confundiriam o parser do Itaú
+  cartaoTitularidade: {
+    nome: 'Cartão com titularidade',
+    detectar: (texto) => /(^|[\t;])\s*(Titular|Adicional)\s*([\t;]|$)/im.test(texto),
+    parse: parseCartaoTitularidade,
   },
   nubank: {
     nome: 'Nubank CSV',

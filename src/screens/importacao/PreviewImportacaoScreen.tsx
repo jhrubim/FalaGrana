@@ -69,7 +69,23 @@ type LinhaPreview = {
   categoriaId: string | null;
   confianca: SugestaoCategoria['confianca'] | 'manual';
   fonte: SugestaoCategoria['fonte'] | 'manual';
+  // Cartão com titularidade (opcionais)
+  titularidade?: string | null;
+  titularNome?: string | null;
+  cartaoTipo?: string | null;
+  cartaoNumero?: string | null;
 };
+
+/** Campos de titularidade prontos para gravar; vazio quando a linha não tem (formatos antigos). */
+function camposTitular(l: Pick<LinhaPreview, 'titularidade' | 'titularNome' | 'cartaoTipo' | 'cartaoNumero'>) {
+  if (!l.titularidade && !l.titularNome && !l.cartaoNumero) return {};
+  return {
+    titularidade: l.titularidade ?? null,
+    titular_nome: l.titularNome ?? null,
+    cartao_tipo: l.cartaoTipo ?? null,
+    cartao_numero: l.cartaoNumero ?? null,
+  };
+}
 
 function formatarMoeda(valor: number) {
   return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(valor || 0);
@@ -149,7 +165,8 @@ function isPagamentoEfetuado(descricao: any) {
     n.includes('pgto fatura') ||
     n.includes('pagto fatura') ||
     n.includes('pagamento cartao') ||
-    n.includes('pgto cartao')
+    n.includes('pgto cartao') ||
+    n.includes('pagamento debito automatico')
   );
 }
 
@@ -255,6 +272,10 @@ function montarLinhasPreview(
       categoriaId,
       confianca: categoriaId ? sug.confianca : 'baixa',
       fonte: categoriaId ? sug.fonte : 'fallback',
+      titularidade: t.titularidade ?? null,
+      titularNome: t.titularNome ?? null,
+      cartaoTipo: t.cartaoTipo ?? null,
+      cartaoNumero: t.cartaoNumero ?? null,
     };
   });
 }
@@ -941,6 +962,7 @@ export default function PreviewImportacaoScreen() {
         parcela_numero: null,
         total_parcelas: null,
         parcelamento_id: null,
+        ...camposTitular(l),
       };
     });
 
@@ -1076,6 +1098,12 @@ export default function PreviewImportacaoScreen() {
             data_despesa: r.data_despesa,
             data_caixa: r.data_caixa,
             conta_id: r.conta_id,
+            ...(r.titularidade !== undefined ? {
+              titularidade: r.titularidade,
+              titular_nome: r.titular_nome,
+              cartao_tipo: r.cartao_tipo,
+              cartao_numero: r.cartao_numero,
+            } : {}),
             status: 'confirmada',
             origem: voz.origem === 'voz' ? 'voz+importacao' : 'importacao',
           },
@@ -1480,6 +1508,12 @@ export default function PreviewImportacaoScreen() {
                       <View style={{ marginTop: 8, alignItems: 'flex-start' }}>
                         <FGBadge label={labelCategoria} variant={pendente ? 'warn' : 'ok'} />
                       </View>
+
+                      {item.titularNome ? (
+                        <Text style={styles.listMeta} numberOfLines={1}>
+                          {[item.titularidade, item.titularNome, item.cartaoNumero].filter(Boolean).join(' • ')}
+                        </Text>
+                      ) : null}
                     </View>
 
                     <View style={styles.listRight}>

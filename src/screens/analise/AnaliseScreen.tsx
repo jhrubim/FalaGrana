@@ -23,6 +23,7 @@ type Transacao = {
   data_despesa: string | null;
   grupo: string | null;
   status: string | null;
+  titular_nome: string | null;
 };
 
 type GrupoAtivo = { grupo_id: string; nome_grupo: string };
@@ -204,6 +205,7 @@ export default function AnaliseScreen() {
   const [transacoes, setTransacoes] = useState<Transacao[]>([]);
   const [mesSel, setMesSel]         = useState<string>(mesAtualKey);
   const [aberta, setAberta]         = useState<PerguntaId | null>('sobra');
+  const [titulares, setTitulares]   = useState<string[]>([]);
 
   const grupoIdRef = useRef<string | null>(null);
 
@@ -235,7 +237,7 @@ export default function AnaliseScreen() {
     while (true) {
       const { data, error } = await supabase
         .from('transacoes')
-        .select('id,tipo,valor,data_despesa,grupo,status')
+        .select('id,tipo,valor,data_despesa,grupo,status,titular_nome')
         .eq('grupo_id', grupoId)
         .in('tipo', ['despesa', 'receita'])
         .gte('data_despesa', ini)
@@ -285,9 +287,27 @@ export default function AnaliseScreen() {
 
   // ─── Dados derivados ──────────────────────────────────────────────────────
 
+  // Titulares de cartão presentes nos dados (faturas importadas com titularidade)
+  const opcoesTitular = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of transacoes) if (t.titular_nome) set.add(t.titular_nome);
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [transacoes]);
+
+  const toggleTitular = (nome: string) =>
+    setTitulares((prev) => (prev.includes(nome) ? prev.filter((x) => x !== nome) : [...prev, nome]));
+
+  // Com titular selecionado, entram só lançamentos desse(s) titular(es)
+  const transacoesFiltradas = useMemo(
+    () => (titulares.length === 0
+      ? transacoes
+      : transacoes.filter((t) => t.titular_nome != null && titulares.includes(t.titular_nome))),
+    [transacoes, titulares]
+  );
+
   const porMes = useMemo(() => {
     const map = new Map<string, MesAgg>();
-    for (const t of transacoes) {
+    for (const t of transacoesFiltradas) {
       const k = (t.data_despesa || '').slice(0, 7);
       if (!k) continue;
       const agg = map.get(k) ?? aggVazio();
@@ -302,7 +322,7 @@ export default function AnaliseScreen() {
       map.set(k, agg);
     }
     return map;
-  }, [transacoes]);
+  }, [transacoesFiltradas]);
 
   const primeiroMes = useMemo(() => {
     const keys = Array.from(porMes.keys()).sort();
@@ -454,6 +474,30 @@ export default function AnaliseScreen() {
           <Text style={s.navTxt}>›</Text>
         </Pressable>
       </View>
+
+      {opcoesTitular.length > 0 && (
+        <View style={s.titularBox}>
+          <Text style={s.eye}>TITULAR DO CARTÃO</Text>
+          <View style={s.titularRow}>
+            {(['__todos__', ...opcoesTitular]).map((nome) => {
+              const todos = nome === '__todos__';
+              const ativo = todos ? titulares.length === 0 : titulares.includes(nome);
+              return (
+                <Pressable
+                  key={nome}
+                  onPress={() => (todos ? setTitulares([]) : toggleTitular(nome))}
+                  accessibilityRole="button"
+                  accessibilityLabel={todos ? 'Todos os titulares' : `Titular ${nome}`}
+                  accessibilityState={{ selected: ativo }}
+                  style={[s.chip, ativo && s.chipActive]}
+                >
+                  <Text style={[s.chipLabel, ativo && s.chipLabelActive]}>{todos ? 'Todos' : nome}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      )}
 
       {loading && (
         <View style={s.loadingBox}>
@@ -646,6 +690,16 @@ function makeStyles(c: typeof fg.colors) {
     },
     navBtnOff: { opacity: 0.35 },
     navTxt: { fontSize: 22, color: c.text, lineHeight: 24 },
+    titularBox: { marginBottom: 14 },
+    titularRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
+    chip: {
+      paddingHorizontal: 12, paddingVertical: 7,
+      borderRadius: 8, borderWidth: 1,
+      backgroundColor: c.surface, borderColor: c.border,
+    },
+    chipActive: { backgroundColor: c.elevated, borderColor: c.accent },
+    chipLabel: { fontSize: 12, fontWeight: '500', color: c.muted },
+    chipLabelActive: { color: c.accent },
     loadingBox: { alignItems: 'center', paddingVertical: 60 },
     loadingText: { color: c.muted, fontSize: 13, marginTop: 12 },
     hero: {

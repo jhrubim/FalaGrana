@@ -32,6 +32,7 @@ type Lancamento = {
   subgrupo: string | null;
   conta_id: string | null;
   status: string | null;
+  titular_nome?: string | null;
 };
 
 type GrupoAtivo = { grupo_id: string; papel: 'owner' | 'viewer'; nome_grupo: string };
@@ -324,6 +325,7 @@ export default function RelatoriosScreen() {
   const [ano, setAno] = useState(anoAtual);
   const [mes, setMes] = useState<number | null>(mesAtual);
   const [contaIds, setContaIds] = useState<string[]>([]);
+  const [titulares, setTitulares] = useState<string[]>([]);
   const [mostrarReceita, setMostrarReceita] = useState(false);
   const [basePeriodo, setBasePeriodo] = useState<'despesa' | 'caixa'>('despesa');
   const [listaAberta, setListaAberta] = useState(false);
@@ -357,7 +359,7 @@ export default function RelatoriosScreen() {
   const carregarDados = useCallback(async (grupoId: string, anoRef: number, base: 'despesa' | 'caixa') => {
     const start = `${anoRef}-01-01`;
     const end = `${anoRef}-12-31`;
-    const select = 'id, data_despesa, data_caixa, descricao, valor, tipo, grupo, subgrupo, conta_id, status';
+    const select = 'id, data_despesa, data_caixa, descricao, valor, tipo, grupo, subgrupo, conta_id, status, titular_nome';
     const PAGE = 1000;
 
     async function fetchAll(builder: any): Promise<Lancamento[]> {
@@ -459,10 +461,28 @@ export default function RelatoriosScreen() {
     );
   }, []);
 
+  // Titulares de cartão presentes nos dados (importação de fatura com titularidade)
+  const opcoesTitular = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of lancamentos) if (l.titular_nome) set.add(l.titular_nome);
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [lancamentos]);
+
+  const toggleTitular = useCallback((nome: string) => {
+    setTitulares((prev) => (prev.includes(nome) ? prev.filter((x) => x !== nome) : [...prev, nome]));
+  }, []);
+
   const lancConta = useMemo(() => {
-    if (contaIds.length === 0) return lancamentos;
-    return lancamentos.filter((l) => l.conta_id != null && contaIds.includes(l.conta_id));
-  }, [lancamentos, contaIds]);
+    let lista = lancamentos;
+    if (contaIds.length > 0) {
+      lista = lista.filter((l) => l.conta_id != null && contaIds.includes(l.conta_id));
+    }
+    // Com titular selecionado, entram só lançamentos desse(s) titular(es)
+    if (titulares.length > 0) {
+      lista = lista.filter((l) => l.titular_nome != null && titulares.includes(l.titular_nome));
+    }
+    return lista;
+  }, [lancamentos, contaIds, titulares]);
 
   const chaveAtual = useMemo(() => {
     if (mes === null) return null;
@@ -900,6 +920,23 @@ export default function RelatoriosScreen() {
                 <Chip label="Todas" active={contaIds.length === 0} onPress={() => setContaIds([])} />
                 {contas.map((c) => (
                   <Chip key={c.id} label={c.nome} active={contaIds.includes(c.id)} onPress={() => toggleConta(c.id)} />
+                ))}
+              </View>
+            </ScrollView>
+          </View>
+        )}
+
+        {/* Linha 4: Titular do cartão (só aparece se houver faturas importadas com titularidade) */}
+        {opcoesTitular.length > 0 && (
+          <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: fg.colors.border }}>
+            <Text style={{ color: fg.colors.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.8, marginBottom: 6 }}>
+              TITULAR DO CARTÃO
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <View style={{ flexDirection: 'row' }}>
+                <Chip label="Todos" active={titulares.length === 0} onPress={() => setTitulares([])} />
+                {opcoesTitular.map((nome) => (
+                  <Chip key={nome} label={nome} active={titulares.includes(nome)} onPress={() => toggleTitular(nome)} />
                 ))}
               </View>
             </ScrollView>

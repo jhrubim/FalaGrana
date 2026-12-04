@@ -115,7 +115,8 @@ function isPagamentoEfetuado(descricao: any) {
     n.includes('pgto fatura') ||
     n.includes('pagto fatura') ||
     n.includes('pagamento cartao') ||
-    n.includes('pgto cartao')
+    n.includes('pgto cartao') ||
+    n.includes('pagamento debito automatico')
   );
 }
 
