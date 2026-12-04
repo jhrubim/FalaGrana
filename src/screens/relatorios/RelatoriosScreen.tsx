@@ -331,6 +331,8 @@ export default function RelatoriosScreen() {
   const [ordenacao, setOrdenacao] = useState<'data_desc' | 'data_asc' | 'valor_desc' | 'valor_asc'>('data_desc');
   const [filtroValorMin, setFiltroValorMin] = useState('');
   const [filtroValorMax, setFiltroValorMax] = useState('');
+  const [evolGrupo, setEvolGrupo] = useState<string | null>(null);
+  const [evolSub, setEvolSub] = useState<string | null>(null);
 
   const primeiroLoad = useRef(true);
 
@@ -489,10 +491,9 @@ export default function RelatoriosScreen() {
       let despesa = 0, receita = 0;
       for (const l of lancConta) {
         if (getDataLanc(l) !== chave) continue;
-        const raw = Number(l.valor || 0);
-        const val = Math.abs(raw);
-        if (l.tipo === 'transferencia') { if (raw > 0) receita += val; else despesa += val; }
-        else if (l.tipo === 'despesa') despesa += val;
+        const val = Math.abs(Number(l.valor || 0));
+        // Transferências são movimentações internas: não entram como receita nem despesa
+        if (l.tipo === 'despesa') despesa += val;
         else if (l.tipo === 'receita') receita += val;
       }
       return { mes: m, label, despesa, receita };
@@ -502,10 +503,9 @@ export default function RelatoriosScreen() {
   const resumo = useMemo(() => {
     let receita = 0, despesa = 0, pendente = 0;
     for (const l of lancPeriodo) {
-      const raw = Number(l.valor || 0);
-      const val = Math.abs(raw);
-      if (l.tipo === 'transferencia') { if (raw > 0) receita += val; else despesa += val; }
-      else if (l.tipo === 'receita') receita += val;
+      const val = Math.abs(Number(l.valor || 0));
+      // Transferências são movimentações internas: não entram como receita nem despesa
+      if (l.tipo === 'receita') receita += val;
       else if (l.tipo === 'despesa') {
         despesa += val;
         if ((l.status || 'confirmada') === 'pendente') pendente += val;
@@ -728,6 +728,54 @@ export default function RelatoriosScreen() {
       Share.share({ message: csv, title: nomeArquivo }).catch(() => {});
     }
   }, [listaDetalhada, mapaContas, mes, ano]);
+
+  // ─── Evolução por categoria (ano inteiro, mês a mês) ─────────────────────
+  const gruposEvol = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of lancConta) if (l.grupo) set.add(l.grupo);
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [lancConta]);
+
+  const subgruposEvol = useMemo(() => {
+    if (!evolGrupo) return [] as string[];
+    const set = new Set<string>();
+    for (const l of lancConta) if (l.grupo === evolGrupo && l.subgrupo) set.add(l.subgrupo);
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [lancConta, evolGrupo]);
+
+  const evolucao = useMemo(() => {
+    if (!evolGrupo) return null;
+    const meses = MESES.map((label, i) => ({ mes: i + 1, label, receita: 0, despesa: 0, transf: 0, n: 0 }));
+    for (const l of lancConta) {
+      if (l.grupo !== evolGrupo) continue;
+      if (evolSub && l.subgrupo !== evolSub) continue;
+      const chave = getDataLanc(l);
+      if (!chave.startsWith(`${ano}-`)) continue;
+      const m = Number(chave.slice(5, 7));
+      if (!(m >= 1 && m <= 12)) continue;
+      const raw = Number(l.valor || 0);
+      const alvo = meses[m - 1];
+      if (l.tipo === 'receita') alvo.receita += Math.abs(raw);
+      else if (l.tipo === 'despesa') alvo.despesa += Math.abs(raw);
+      else if (l.tipo === 'transferencia') alvo.transf += raw; // com sinal
+      else continue;
+      alvo.n += 1;
+    }
+    const linhas = meses.map((x) => ({ ...x, liquido: x.receita - x.despesa + x.transf }));
+    const total = linhas.reduce(
+      (acc, x) => ({
+        receita: acc.receita + x.receita,
+        despesa: acc.despesa + x.despesa,
+        transf: acc.transf + x.transf,
+        liquido: acc.liquido + x.liquido,
+        n: acc.n + x.n,
+      }),
+      { receita: 0, despesa: 0, transf: 0, liquido: 0, n: 0 }
+    );
+    const mesesComMov = linhas.filter((x) => x.n > 0).length;
+    const maxAbs = Math.max(...linhas.map((x) => Math.abs(x.liquido)), 1);
+    return { linhas, total, media: mesesComMov > 0 ? total.liquido / mesesComMov : 0, mesesComMov, maxAbs };
+  }, [lancConta, evolGrupo, evolSub, ano, getDataLanc]);
 
   const abrirDrillDown = useCallback((grupo: string, subgrupo: string) => {
     const norm = (s?: string | null) =>
@@ -1114,6 +1162,113 @@ export default function RelatoriosScreen() {
       )}
 
       </View>{/* /grid desktop */}
+
+      {/* ── Evolução por categoria ───────────────────────────────────── */}
+      <Card style={{ marginBottom: pad }}>
+        <SecTitle
+          title={`Evolução por categoria • ${ano}`}
+          sub="Movimentação líquida mês a mês (receitas − despesas). Usa a base e as contas selecionadas acima."
+        />
+
+        <Text style={{ color: fg.colors.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.8, marginBottom: 6 }}>GRUPO</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+          {gruposEvol.map((g) => (
+            <Chip
+              key={g}
+              label={g}
+              active={evolGrupo === g}
+              onPress={() => {
+                setEvolGrupo(evolGrupo === g ? null : g);
+                setEvolSub(null);
+              }}
+            />
+          ))}
+        </View>
+
+        {evolGrupo && subgruposEvol.length > 0 && (
+          <>
+            <Text style={{ color: fg.colors.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.8, marginTop: 6, marginBottom: 6 }}>SUBGRUPO</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+              <Chip label="Todos" active={evolSub === null} onPress={() => setEvolSub(null)} />
+              {subgruposEvol.map((s) => (
+                <Chip key={s} label={s} active={evolSub === s} onPress={() => setEvolSub(evolSub === s ? null : s)} />
+              ))}
+            </View>
+          </>
+        )}
+
+        {!evolucao ? (
+          <Text style={{ color: fg.colors.muted, fontSize: 12, marginTop: 8 }}>
+            Escolha um grupo (ex.: Proventos) para ver a movimentação mês a mês.
+          </Text>
+        ) : (
+          <View style={{ marginTop: 10 }}>
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+              <View style={{ flex: 1, backgroundColor: fg.colors.bg, borderRadius: fg.radius.md, padding: 10, borderWidth: 1, borderColor: fg.colors.border }}>
+                <Text style={{ color: fg.colors.muted, fontSize: 10 }}>LÍQUIDO NO ANO</Text>
+                <Text style={{ color: evolucao.total.liquido >= 0 ? fg.colors.accent : fg.colors.danger, fontWeight: '700', fontSize: 15, marginTop: 4 }}>
+                  {evolucao.total.liquido >= 0 ? '+' : '-'}{fmoney(evolucao.total.liquido)}
+                </Text>
+              </View>
+              <View style={{ flex: 1, backgroundColor: fg.colors.bg, borderRadius: fg.radius.md, padding: 10, borderWidth: 1, borderColor: fg.colors.border }}>
+                <Text style={{ color: fg.colors.muted, fontSize: 10 }}>MÉDIA / MÊS COM MOVIMENTO</Text>
+                <Text style={{ color: evolucao.media >= 0 ? fg.colors.accent : fg.colors.danger, fontWeight: '700', fontSize: 15, marginTop: 4 }}>
+                  {evolucao.media >= 0 ? '+' : '-'}{fmoney(evolucao.media)}
+                </Text>
+                <Text style={{ color: fg.colors.muted, fontSize: 10, marginTop: 2 }}>{evolucao.mesesComMov} mês(es)</Text>
+              </View>
+            </View>
+
+            <View style={{ flexDirection: 'row', paddingBottom: 6, borderBottomWidth: 1, borderBottomColor: fg.colors.border }}>
+              <Text style={{ width: 34, color: fg.colors.muted, fontSize: 10, fontWeight: '700' }}>MÊS</Text>
+              <Text style={{ flex: 1, color: fg.colors.muted, fontSize: 10, fontWeight: '700', textAlign: 'right' }}>RECEITAS</Text>
+              <Text style={{ flex: 1, color: fg.colors.muted, fontSize: 10, fontWeight: '700', textAlign: 'right' }}>DESPESAS</Text>
+              <Text style={{ flex: 1, color: fg.colors.muted, fontSize: 10, fontWeight: '700', textAlign: 'right' }}>LÍQUIDO</Text>
+            </View>
+
+            {evolucao.linhas.map((x) => {
+              const cor = x.liquido >= 0 ? fg.colors.accent : fg.colors.danger;
+              const w = (Math.abs(x.liquido) / evolucao.maxAbs) * 100;
+              return (
+                <View key={x.mes} style={{ paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: fg.colors.border }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                    <Text style={{ width: 34, color: x.n > 0 ? fg.colors.text : fg.colors.muted, fontSize: 12, fontWeight: '600' }}>{x.label}</Text>
+                    <Text style={{ flex: 1, textAlign: 'right', color: x.receita > 0 ? fg.colors.accent : fg.colors.muted, fontSize: 12 }}>
+                      {x.receita > 0 ? fmoney(x.receita) : '—'}
+                    </Text>
+                    <Text style={{ flex: 1, textAlign: 'right', color: x.despesa > 0 ? fg.colors.danger : fg.colors.muted, fontSize: 12 }}>
+                      {x.despesa > 0 ? fmoney(x.despesa) : '—'}
+                    </Text>
+                    <Text style={{ flex: 1, textAlign: 'right', color: x.n > 0 ? cor : fg.colors.muted, fontSize: 12, fontWeight: '700' }}>
+                      {x.n > 0 ? `${x.liquido >= 0 ? '+' : '-'}${fmoney(x.liquido)}` : '—'}
+                    </Text>
+                  </View>
+                  {x.n > 0 && (
+                    <View style={{ marginLeft: 34, marginTop: 4, height: 3, backgroundColor: fg.colors.border, borderRadius: 2 }}>
+                      <View style={{ height: 3, width: `${w}%`, backgroundColor: cor, borderRadius: 2, opacity: 0.7 }} />
+                    </View>
+                  )}
+                </View>
+              );
+            })}
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', paddingTop: 10 }}>
+              <Text style={{ width: 34, color: fg.colors.text, fontSize: 12, fontWeight: '700' }}>Total</Text>
+              <Text style={{ flex: 1, textAlign: 'right', color: fg.colors.accent, fontSize: 12, fontWeight: '700' }}>{fmoney(evolucao.total.receita)}</Text>
+              <Text style={{ flex: 1, textAlign: 'right', color: fg.colors.danger, fontSize: 12, fontWeight: '700' }}>{fmoney(evolucao.total.despesa)}</Text>
+              <Text style={{ flex: 1, textAlign: 'right', color: evolucao.total.liquido >= 0 ? fg.colors.accent : fg.colors.danger, fontSize: 12, fontWeight: '700' }}>
+                {evolucao.total.liquido >= 0 ? '+' : '-'}{fmoney(evolucao.total.liquido)}
+              </Text>
+            </View>
+
+            {evolucao.total.transf !== 0 && (
+              <Text style={{ color: fg.colors.muted, fontSize: 10, marginTop: 8 }}>
+                Inclui {evolucao.total.transf >= 0 ? '+' : '-'}{fmoney(evolucao.total.transf)} em transferências (valor com sinal) lançadas nesta categoria.
+              </Text>
+            )}
+          </View>
+        )}
+      </Card>
 
       {/* ── Recorrentes ─────────────────────────────────────────────── */}
       {recorrentes.length > 0 && (
