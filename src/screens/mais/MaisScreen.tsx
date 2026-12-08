@@ -21,6 +21,11 @@ export default function MaisScreen() {
     <View style={styles.container}>
       <Text style={styles.title}>Mais</Text>
 
+      <TouchableOpacity style={styles.item} onPress={() => navigation.navigate('Planilha')} accessibilityLabel="Planilha mês a mês">
+        <Text style={styles.itemText}>Planilha mês a mês</Text>
+        <Text style={styles.itemArrow}>›</Text>
+      </TouchableOpacity>
+
       <TouchableOpacity style={styles.item} onPress={() => navigation.navigate('ContasCartoes')} accessibilityLabel="Contas e Cartões">
         <Text style={styles.itemText}>Contas e Cartões</Text>
         <Text style={styles.itemArrow}>›</Text>

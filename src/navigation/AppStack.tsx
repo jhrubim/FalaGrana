@@ -13,6 +13,7 @@ import CategoriasScreen from '../screens/mais/CategoriasScreen';
 import CategoriasRegrasScreen from '../screens/mais/CategoriasRegrasScreen';
 import ConfiguracoesScreen from '../screens/mais/ConfiguracoesScreen';
 import AlterarSenhaScreen from '../screens/mais/AlterarSenhaScreen';
+import PlanilhaScreen from '../screens/planilha/PlanilhaScreen';
 
 export type AppStackParamList = {
   Tabs: undefined;
@@ -30,6 +31,7 @@ export type AppStackParamList = {
   CategoriasRegras: undefined;
   Configuracoes: undefined;
   AlterarSenha: undefined;
+  Planilha: undefined;
   CapturarVoz: undefined;
   PendentesVoz: undefined;
 };
@@ -93,6 +95,12 @@ export default function AppStack() {
         name="AlterarSenha"
         component={AlterarSenhaScreen}
         options={{ title: 'Alterar senha' }}
+      />
+
+      <Stack.Screen
+        name="Planilha"
+        component={PlanilhaScreen}
+        options={{ title: 'Planilha mês a mês' }}
       />
 
       <Stack.Screen
