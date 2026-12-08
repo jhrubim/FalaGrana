@@ -112,7 +112,7 @@ export function FGInput(props: TextInputProps & { compact?: boolean }) {
   return (
     <TextInput
       style={[styles.input, compact ? styles.inputCompact : null, style]}
-      placeholderTextColor={fg.colors.muted2}
+      placeholderTextColor={fg.colors.muted}
       {...rest}
     />
   );
@@ -213,7 +213,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 24,
   },
-  centeredText: { marginTop: 10, color: fg.colors.muted, fontWeight: '800', fontSize: 12 },
+  centeredText: { marginTop: 10, color: fg.colors.muted, fontWeight: '400', fontSize: 12 },
 
   card: {
     backgroundColor: fg.colors.surface,
@@ -249,7 +249,7 @@ const styles = StyleSheet.create({
     paddingVertical: Platform.OS === 'web' ? 10 : 12,
     backgroundColor: fg.colors.surface2,
     color: fg.colors.text,
-    fontWeight: '800',
+    fontWeight: '400',
   },
   inputCompact: { paddingVertical: Platform.OS === 'web' ? 8 : 10 },
 
@@ -265,7 +265,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
-  selectText: { color: fg.colors.muted2, fontWeight: '900', fontSize: 13, flex: 1 },
+  selectText: { color: fg.colors.muted, fontWeight: '400', fontSize: 13, flex: 1 },
   selectTextFilled: { color: fg.colors.text },
   selectArrow: { color: fg.colors.muted, fontWeight: '900' },
 

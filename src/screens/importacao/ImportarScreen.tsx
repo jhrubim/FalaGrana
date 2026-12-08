@@ -575,13 +575,13 @@ export default function ImportarScreen() {
 }
 
 const styles = StyleSheet.create({
-  cardTitle: { color: fg.colors.text, fontWeight: '900', fontSize: 13, marginBottom: 10 },
-  hint: { marginTop: 6, color: fg.colors.muted, fontSize: 12, fontWeight: '800' },
-  hintStrong: { color: fg.colors.text, fontWeight: '900' },
+  cardTitle: { color: fg.colors.text, fontWeight: '600', fontSize: 13, marginBottom: 10 },
+  hint: { marginTop: 6, color: fg.colors.muted, fontSize: 12, fontWeight: '400' },
+  hintStrong: { color: fg.colors.text, fontWeight: '600' },
 
   textArea: { minHeight: 220 },
 
-  resumeText: { color: fg.colors.text, fontSize: 13, marginBottom: 3, fontWeight: '800' },
+  resumeText: { color: fg.colors.text, fontSize: 13, marginBottom: 3, fontWeight: '400' },
 
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: 16 },
   modalCard: {
@@ -592,8 +592,8 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
-  modalTitle: { fontSize: 16, fontWeight: '900', color: fg.colors.text },
-  modalClose: { color: fg.colors.text, fontWeight: '900', textDecorationLine: 'underline' },
+  modalTitle: { fontSize: 16, fontWeight: '600', color: fg.colors.text },
+  modalClose: { color: fg.colors.text, fontWeight: '600', textDecorationLine: 'underline' },
 
   optionRow: {
     borderWidth: 1,
@@ -607,7 +607,7 @@ const styles = StyleSheet.create({
     backgroundColor: fg.colors.surface2,
   },
   optionRowActive: { borderColor: 'rgba(34,211,139,0.45)' },
-  optionTitle: { color: fg.colors.text, fontWeight: '900', fontSize: 13 },
-  optionMeta: { marginTop: 4, color: fg.colors.muted, fontSize: 12, fontWeight: '800' },
-  optionCheck: { color: fg.colors.accent, fontWeight: '900', fontSize: 16 },
+  optionTitle: { color: fg.colors.text, fontWeight: '600', fontSize: 13 },
+  optionMeta: { marginTop: 4, color: fg.colors.muted, fontSize: 12, fontWeight: '400' },
+  optionCheck: { color: fg.colors.accent, fontWeight: '700', fontSize: 16 },
 });
