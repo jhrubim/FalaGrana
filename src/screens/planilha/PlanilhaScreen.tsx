@@ -19,7 +19,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { supabase } from '../../lib/supabase';
 import { useAppTheme } from '../../context/ThemeContext';
 import { normalizarTexto } from '../../utils/importacaoExtrato';
-import { mesesEntre, ymAdd, ymDe } from '../../utils/recorrencia';
+import { mesesEntre, ultimoDiaDoMes, ymAdd, ymDe } from '../../utils/recorrencia';
 import {
   confirmarOcorrencia,
   criarRecorrencia,
@@ -162,7 +162,7 @@ export default function PlanilhaScreen() {
         .eq('grupo_id', gid)
         .in('tipo', ['receita', 'despesa'])
         .gte('data_despesa', `${ini}-01`)
-        .lte('data_despesa', `${fim}-31`)
+        .lte('data_despesa', `${fim}-${String(ultimoDiaDoMes(fim)).padStart(2, '0')}`)
         // só o que é planejamento: recorrências (pendentes ou já pagas) e previsões avulsas pendentes
         .or('recorrencia_id.not.is.null,status.eq.pendente')
         .order('data_despesa', { ascending: true })
@@ -222,6 +222,7 @@ export default function PlanilhaScreen() {
       await carregarJanela(gid, meses[0], meses[meses.length - 1]);
     } catch (e: any) {
       setErro(e?.message || 'Erro ao carregar a planilha.');
+      setTxs([]);
     }
   }, [carregarJanela, meses]);
 
