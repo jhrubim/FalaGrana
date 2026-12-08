@@ -109,6 +109,31 @@ function ymLabel(ym: string) {
   return `${ym.slice(5, 7)}/${ym.slice(2, 4)}`;
 }
 
+const MESES_LONG = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+
+function mesLabelLongo(ym: string) {
+  const m = parseInt(ym.slice(5, 7), 10) - 1;
+  return `${MESES_LONG[m] ?? ym} ${ym.slice(0, 4)}`;
+}
+
+/** Soma `delta` meses a 'AAAA-MM'. */
+function shiftMesYm(ym: string, delta: number) {
+  const d = new Date(parseInt(ym.slice(0, 4), 10), parseInt(ym.slice(5, 7), 10) - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/** Linha mínima de transação usada nos painéis mensais (previsto × efetivado e faturas). */
+type LinhaMensal = {
+  conta_id: string | null;
+  valor: number | null;
+  tipo: string | null;
+  status: string | null;
+  data_caixa: string | null;
+  data_despesa: string | null;
+  titular_nome: string | null;
+  titularidade: string | null;
+};
+
 /** ---------- UI ---------- */
 
 function Card({
@@ -559,6 +584,11 @@ export default function DashboardScreen() {
   const [grupoDetalhe, setGrupoDetalhe] = useState<string | null>(null);
   const [includePendentes, setIncludePendentes] = useState(true);
 
+  // Painéis mensais: linhas de todas as transações (inclui futuras e pendentes)
+  const [linhasBase, setLinhasBase] = useState<LinhaMensal[]>([]);
+  const [mesRef, setMesRef] = useState(() => ymd(new Date()).slice(0, 7));
+  const [visaoPrevisto, setVisaoPrevisto] = useState<'mes' | 'acumulado'>('mes');
+
   const hoje = useMemo(() => new Date(), []);
   const hojeYmd = useMemo(() => ymd(new Date()), []);
 
@@ -625,8 +655,9 @@ export default function DashboardScreen() {
       while (true) {
         const { data: page, error } = await supabase
           .from('transacoes')
-          .select('conta_id, valor, tipo, status, data_caixa, data_despesa')
+          .select('conta_id, valor, tipo, status, data_caixa, data_despesa, titular_nome, titularidade')
           .eq('grupo_id', grupoId)
+          .order('id', { ascending: true }) // paginação estável
           .range(from, from + PAGE - 1);
 
         if (error) throw new Error(`Não foi possível calcular saldos. (${error.message})`);
@@ -680,6 +711,7 @@ export default function DashboardScreen() {
       setSaldoPorContaConfirmado(mConfirmado);
       setSaldoPorContaTotal(mTotal);
       setDataUltimaTransacao(maxData);
+      setLinhasBase(allData as LinhaMensal[]);
     },
     [hojeYmd]
   );
@@ -917,6 +949,81 @@ export default function DashboardScreen() {
       : transacoesPeriodo.filter((t) => t.status !== 'pendente'),
     [transacoesPeriodo, includePendentes]
   );
+
+  // ── Previsto × Efetivado do mês (por data da despesa; transferências ficam de fora) ──
+  const previstoMes = useMemo(() => {
+    let rec = 0, recC = 0, desp = 0, despC = 0;
+    for (const r of linhasBase) {
+      const t = String(r.tipo || '').toLowerCase();
+      if (t !== 'receita' && t !== 'despesa') continue;
+      if ((r.data_despesa || r.data_caixa || '').slice(0, 7) !== mesRef) continue;
+      const v = Math.abs(Number(r.valor || 0));
+      const confirmada = r.status !== 'pendente';
+      if (t === 'receita') { rec += v; if (confirmada) recC += v; }
+      else { desp += v; if (confirmada) despC += v; }
+    }
+
+    // Saldo anterior: bancos, só confirmado, antes do 1º dia do mês
+    const iniMes = `${mesRef}-01`;
+    const bancos = contas.filter((ct) => (ct.tipo || '').toLowerCase() === 'banco');
+    const bancoIds = new Set(bancos.map((ct) => ct.id));
+    let saldoAnterior = bancos.reduce((s, ct) => s + Number(ct.saldo_inicial || 0), 0);
+    for (const r of linhasBase) {
+      if (!r.conta_id || !bancoIds.has(r.conta_id) || r.status === 'pendente') continue;
+      const dref = (r.data_caixa || r.data_despesa || '').slice(0, 10);
+      if (!dref || dref >= iniMes) continue;
+      const raw = Number(r.valor || 0);
+      const t = String(r.tipo || '').toLowerCase();
+      if (t === 'despesa') saldoAnterior -= Math.abs(raw);
+      else if (t === 'receita') saldoAnterior += Math.abs(raw);
+      else if (t === 'transferencia') saldoAnterior += raw;
+    }
+
+    return {
+      rec, recC, desp, despC,
+      aReceber: rec - recC,
+      aPagar: desp - despC,
+      previsto: rec - desp,
+      efetivado: recC - despC,
+      saldoAnterior,
+      previstoAcumulado: saldoAnterior + rec - desp,
+    };
+  }, [linhasBase, contas, mesRef]);
+
+  // ── Faturas do mês por cartão (data de caixa no mês), com divisão por titular ──
+  const faturasMes = useMemo(() => {
+    const cartoes = contas.filter((ct) => (ct.tipo || '').toLowerCase() === 'cartao');
+    return cartoes
+      .map((ct) => {
+        let total = 0;
+        let n = 0;
+        let venc = '';
+        const porTitular = new Map<string, { nome: string; titularidade: string | null; valor: number }>();
+        for (const r of linhasBase) {
+          if (r.conta_id !== ct.id) continue;
+          const t = String(r.tipo || '').toLowerCase();
+          if (t !== 'despesa' && t !== 'receita') continue;
+          const dc = (r.data_caixa || '').slice(0, 10);
+          if (dc.slice(0, 7) !== mesRef) continue;
+          const v = Math.abs(Number(r.valor || 0));
+          const signed = t === 'despesa' ? v : -v; // fatura = compras − créditos
+          total += signed;
+          n += 1;
+          if (dc > venc) venc = dc;
+          const nome = (r.titular_nome || '').trim() || 'Sem titular';
+          const cur = porTitular.get(nome) || { nome, titularidade: r.titularidade || null, valor: 0 };
+          cur.valor += signed;
+          porTitular.set(nome, cur);
+        }
+        const titulares = Array.from(porTitular.values()).sort((a, b) => b.valor - a.valor);
+        const temTitular = titulares.some((x) => x.nome !== 'Sem titular');
+        return { id: ct.id, nome: ct.nome, total, n, venc, titulares: temTitular ? titulares : [] };
+      })
+      .filter((f) => f.n > 0)
+      .sort((a, b) => b.total - a.total);
+  }, [contas, linhasBase, mesRef]);
+
+  const totalFaturasMes = useMemo(() => faturasMes.reduce((s, f) => s + f.total, 0), [faturasMes]);
 
   // ✅ KPIs do período (sem transferências)
   const agregados = useMemo(() => {
@@ -1205,6 +1312,170 @@ export default function DashboardScreen() {
       </Pressable>
 
       <View style={{ height: 12 }} />
+
+      {/* ── Previsto × Efetivado do mês ─────────────────────────────── */}
+      <Card style={{ marginBottom: 12 }} noShadow>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+          <Pressable
+            onPress={() => setMesRef((m) => shiftMesYm(m, -1))}
+            accessibilityRole="button"
+            accessibilityLabel="Mês anterior"
+            style={({ pressed }) => ({ width: 34, height: 34, borderRadius: 10, borderWidth: 1, borderColor: c.border, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 })}
+          >
+            <Text style={{ color: c.text, fontSize: 18 }}>‹</Text>
+          </Pressable>
+          <View style={{ alignItems: 'center' }}>
+            <Text style={{ color: c.muted, fontSize: 9, fontWeight: '700', letterSpacing: 0.8 }}>PREVISTO × EFETIVADO</Text>
+            <Text style={{ color: c.text, fontSize: 15, fontWeight: '700', marginTop: 2 }}>{mesLabelLongo(mesRef)}</Text>
+          </View>
+          <Pressable
+            onPress={() => setMesRef((m) => shiftMesYm(m, 1))}
+            accessibilityRole="button"
+            accessibilityLabel="Próximo mês"
+            style={({ pressed }) => ({ width: 34, height: 34, borderRadius: 10, borderWidth: 1, borderColor: c.border, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 })}
+          >
+            <Text style={{ color: c.text, fontSize: 18 }}>›</Text>
+          </Pressable>
+        </View>
+
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <View style={{ flex: 1 }}>
+            <View style={{ flexDirection: 'row', gap: 6, marginBottom: 6 }}>
+              {(['mes', 'acumulado'] as const).map((v) => {
+                const ativo = visaoPrevisto === v;
+                return (
+                  <Pressable
+                    key={v}
+                    onPress={() => setVisaoPrevisto(v)}
+                    accessibilityRole="button"
+                    accessibilityLabel={v === 'mes' ? 'Previsto do mês' : 'Previsto acumulado'}
+                    accessibilityState={{ selected: ativo }}
+                    style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, borderWidth: 1, borderColor: ativo ? c.accent : c.border, backgroundColor: ativo ? c.accentSoft : 'transparent' }}
+                  >
+                    <Text style={{ fontSize: 10, fontWeight: '600', color: ativo ? c.accent : c.muted }}>{v === 'mes' ? 'Do mês' : 'Acumulado'}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={{ color: c.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.6 }}>SALDO PREVISTO</Text>
+            {(() => {
+              const v = visaoPrevisto === 'mes' ? previstoMes.previsto : previstoMes.previstoAcumulado;
+              return (
+                <Text style={{ color: v >= 0 ? c.accent : c.danger, fontSize: 22, fontWeight: '700', marginTop: 2 }} numberOfLines={1} adjustsFontSizeToFit>
+                  {v < 0 ? '-' : ''}{formatMoney(Math.abs(v))}
+                </Text>
+              );
+            })()}
+            <Text style={{ color: c.muted, fontSize: 10, marginTop: 2 }}>
+              {visaoPrevisto === 'mes'
+                ? 'receitas − despesas previstas'
+                : `com saldo anterior de ${formatMoney(previstoMes.saldoAnterior)}`}
+            </Text>
+          </View>
+
+          <View style={{ width: 1, backgroundColor: c.border }} />
+
+          <View style={{ flex: 1 }}>
+            <View style={{ height: 26 }} />
+            <Text style={{ color: c.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.6 }}>EFETIVADO</Text>
+            <Text style={{ color: previstoMes.efetivado >= 0 ? c.accent : c.danger, fontSize: 22, fontWeight: '700', marginTop: 2 }} numberOfLines={1} adjustsFontSizeToFit>
+              {previstoMes.efetivado < 0 ? '-' : ''}{formatMoney(Math.abs(previstoMes.efetivado))}
+            </Text>
+            <Text style={{ color: c.muted, fontSize: 10, marginTop: 2 }}>só o já recebido e pago</Text>
+          </View>
+        </View>
+
+        {/* Barra segmentada: Pago | A pagar | Sobra */}
+        {(() => {
+          const base = Math.max(previstoMes.rec, previstoMes.desp, 1);
+          const wPago = (previstoMes.despC / base) * 100;
+          const wAPagar = (previstoMes.aPagar / base) * 100;
+          const wSobra = (Math.max(previstoMes.previsto, 0) / base) * 100;
+          const falta = previstoMes.previsto < 0;
+          return (
+            <>
+              <View style={{ flexDirection: 'row', height: 8, borderRadius: 4, overflow: 'hidden', backgroundColor: c.border, marginTop: 14 }}>
+                <View style={{ width: `${wPago}%`, backgroundColor: c.danger }} />
+                <View style={{ width: `${wAPagar}%`, backgroundColor: c.warn }} />
+                <View style={{ width: `${wSobra}%`, backgroundColor: c.accent }} />
+              </View>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 10, gap: 6 }}>
+                {([
+                  { label: 'Receitas', valor: previstoMes.rec, cor: c.muted, sub: previstoMes.aReceber > 0 ? `a receber ${formatMoney(previstoMes.aReceber)}` : '' },
+                  { label: 'Pago', valor: previstoMes.despC, cor: c.danger, sub: '' },
+                  { label: 'A pagar', valor: previstoMes.aPagar, cor: c.warn, sub: '' },
+                  { label: falta ? 'Falta' : 'Sobra', valor: Math.abs(previstoMes.previsto), cor: falta ? c.danger : c.accent, sub: '' },
+                ]).map((s) => (
+                  <View key={s.label} style={{ flex: 1 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: s.cor }} />
+                      <Text style={{ color: c.muted, fontSize: 10 }}>{s.label}</Text>
+                    </View>
+                    <Text style={{ color: c.text, fontSize: 12, fontWeight: '700', marginTop: 2 }} numberOfLines={1} adjustsFontSizeToFit>
+                      {formatMoney(s.valor)}
+                    </Text>
+                    {s.sub ? <Text style={{ color: c.muted, fontSize: 9, marginTop: 1 }} numberOfLines={1}>{s.sub}</Text> : null}
+                  </View>
+                ))}
+              </View>
+            </>
+          );
+        })()}
+        <Text style={{ color: c.muted, fontSize: 10, marginTop: 10 }}>
+          Por data da despesa · transferências não entram · pendente = previsto, confirmada = efetivado.
+        </Text>
+      </Card>
+
+      {/* ── Faturas do mês ──────────────────────────────────────────── */}
+      {faturasMes.length > 0 && (
+        <Card style={{ marginBottom: 12 }} noShadow>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 10 }}>
+            <View>
+              <Text style={{ color: c.muted, fontSize: 9, fontWeight: '700', letterSpacing: 0.8 }}>FATURAS DO MÊS</Text>
+              <Text style={{ color: c.muted, fontSize: 10, marginTop: 2 }}>{mesLabelLongo(mesRef)} · por data de pagamento</Text>
+            </View>
+            <Text style={{ color: c.danger, fontSize: 15, fontWeight: '700' }}>{formatMoney(totalFaturasMes)}</Text>
+          </View>
+
+          {faturasMes.map((f, i) => (
+            <View
+              key={f.id}
+              style={{ paddingVertical: 10, borderTopWidth: i === 0 ? 0 : 1, borderTopColor: c.border }}
+            >
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: c.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>{f.nome}</Text>
+                  <Text style={{ color: c.muted, fontSize: 11, marginTop: 2 }}>
+                    vence {ddmm(f.venc)} · {f.n} lançamento{f.n !== 1 ? 's' : ''}
+                  </Text>
+                </View>
+                <Text style={{ color: c.danger, fontSize: 14, fontWeight: '700' }}>{formatMoney(f.total)}</Text>
+              </View>
+
+              {f.titulares.length > 0 && (
+                <View style={{ marginTop: 8, gap: 4 }}>
+                  {f.titulares.map((t) => {
+                    const pct = f.total > 0 ? Math.max(0, Math.min(100, (t.valor / f.total) * 100)) : 0;
+                    return (
+                      <View key={t.nome}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ color: c.muted, fontSize: 11, flex: 1 }} numberOfLines={1}>
+                            {t.nome}{t.titularidade ? ` · ${t.titularidade}` : ''}
+                          </Text>
+                          <Text style={{ color: c.text, fontSize: 11, fontWeight: '600' }}>{formatMoney(t.valor)}</Text>
+                        </View>
+                        <View style={{ height: 3, borderRadius: 2, backgroundColor: c.border, marginTop: 3, overflow: 'hidden' }}>
+                          <View style={{ width: `${pct}%`, height: 3, backgroundColor: c.accent }} />
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          ))}
+        </Card>
+      )}
 
       {/* Card de conciliação — pendentes */}
       {pendentes.length > 0 && (
