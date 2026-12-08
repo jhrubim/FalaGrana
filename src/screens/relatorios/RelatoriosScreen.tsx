@@ -822,6 +822,29 @@ export default function RelatoriosScreen() {
     });
   }, [navigation, lancPeriodo, mapaContas, mes, ano]);
 
+  // Detalhe dos lançamentos de um mês (ou do ano inteiro) da "Evolução por categoria"
+  const abrirDrillEvolucao = useCallback((mesEvol: number | null) => {
+    if (!evolGrupo) return;
+    const itens = lancConta.filter((l) => {
+      if (l.grupo !== evolGrupo) return false;
+      if (evolSub && l.subgrupo !== evolSub) return false;
+      if (l.tipo !== 'receita' && l.tipo !== 'despesa' && l.tipo !== 'transferencia') return false;
+      const chave = getDataLanc(l);
+      if (!chave.startsWith(`${ano}-`)) return false;
+      return mesEvol === null || Number(chave.slice(5, 7)) === mesEvol;
+    });
+
+    const contaNomes: Record<string, string> = {};
+    mapaContas.forEach((nome, id) => { contaNomes[id] = nome; });
+
+    navigation.navigate('DrillDownLancamentos', {
+      items: itens,
+      titulo: evolSub ? `${evolGrupo} › ${evolSub}` : evolGrupo,
+      subtitulo: mesEvol === null ? String(ano) : `${MESES_LONG[mesEvol - 1]} ${ano}`,
+      contaNomes,
+    });
+  }, [navigation, lancConta, evolGrupo, evolSub, ano, getDataLanc, mapaContas]);
+
   // ─── Render ───────────────────────────────────────────────────────────────
 
   if (loading) {
@@ -1204,7 +1227,7 @@ export default function RelatoriosScreen() {
       <Card style={{ marginBottom: pad }}>
         <SecTitle
           title={`Evolução por categoria • ${ano}`}
-          sub="Movimentação líquida mês a mês (receitas − despesas). Usa a base e as contas selecionadas acima."
+          sub="Movimentação líquida mês a mês (receitas − despesas). Toque em um mês para ver os lançamentos. Usa a base e as contas selecionadas acima."
         />
 
         <Text style={{ color: fg.colors.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.8, marginBottom: 6 }}>GRUPO</Text>
@@ -1267,7 +1290,14 @@ export default function RelatoriosScreen() {
               const cor = x.liquido >= 0 ? fg.colors.accent : fg.colors.danger;
               const w = (Math.abs(x.liquido) / evolucao.maxAbs) * 100;
               return (
-                <View key={x.mes} style={{ paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: fg.colors.border }}>
+                <Pressable
+                  key={x.mes}
+                  disabled={x.n === 0}
+                  onPress={() => abrirDrillEvolucao(x.mes)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Ver lançamentos de ${x.label}`}
+                  style={{ paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: fg.colors.border }}
+                >
                   <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                     <Text style={{ width: 34, color: x.n > 0 ? fg.colors.text : fg.colors.muted, fontSize: 12, fontWeight: '600' }}>{x.label}</Text>
                     <Text style={{ flex: 1, textAlign: 'right', color: x.receita > 0 ? fg.colors.accent : fg.colors.muted, fontSize: 12 }}>
@@ -1285,18 +1315,23 @@ export default function RelatoriosScreen() {
                       <View style={{ height: 3, width: `${w}%`, backgroundColor: cor, borderRadius: 2, opacity: 0.7 }} />
                     </View>
                   )}
-                </View>
+                </Pressable>
               );
             })}
 
-            <View style={{ flexDirection: 'row', alignItems: 'center', paddingTop: 10 }}>
+            <Pressable
+              onPress={() => abrirDrillEvolucao(null)}
+              accessibilityRole="button"
+              accessibilityLabel={`Ver todos os lançamentos de ${ano}`}
+              style={{ flexDirection: 'row', alignItems: 'center', paddingTop: 10 }}
+            >
               <Text style={{ width: 34, color: fg.colors.text, fontSize: 12, fontWeight: '700' }}>Total</Text>
               <Text style={{ flex: 1, textAlign: 'right', color: fg.colors.accent, fontSize: 12, fontWeight: '700' }}>{fmoney(evolucao.total.receita)}</Text>
               <Text style={{ flex: 1, textAlign: 'right', color: fg.colors.danger, fontSize: 12, fontWeight: '700' }}>{fmoney(evolucao.total.despesa)}</Text>
               <Text style={{ flex: 1, textAlign: 'right', color: evolucao.total.liquido >= 0 ? fg.colors.accent : fg.colors.danger, fontSize: 12, fontWeight: '700' }}>
                 {evolucao.total.liquido >= 0 ? '+' : '-'}{fmoney(evolucao.total.liquido)}
               </Text>
-            </View>
+            </Pressable>
 
             {evolucao.total.transf !== 0 && (
               <Text style={{ color: fg.colors.muted, fontSize: 10, marginTop: 8 }}>

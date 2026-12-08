@@ -15,7 +15,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { supabase } from '../../lib/supabase';
 import { useAppTheme } from '../../context/ThemeContext';
 import { normalizarTexto } from '../../utils/importacaoExtrato';
@@ -58,7 +58,11 @@ type Previsao = {
 };
 
 type Realizado = {
+  id: string;
+  descricao: string | null;
   data_despesa: string | null;
+  data_caixa: string | null;
+  status: string | null;
   tipo: TipoRecorrencia;
   valor: number | null;
   conta_id: string | null;
@@ -169,6 +173,7 @@ function confirmar(titulo: string, msg: string): Promise<boolean> {
 // ─── Tela ─────────────────────────────────────────────────────────────────────
 
 export default function PlanilhaScreen() {
+  const navigation = useNavigation<any>();
   const { colors: c } = useAppTheme();
   const s = useMemo(() => makeStyles(c), [c]);
 
@@ -222,7 +227,7 @@ export default function PlanilhaScreen() {
     for (let from = 0; from < 50 * PAGE; from += PAGE) {
       const { data, error } = await supabase
         .from('transacoes')
-        .select('id,data_despesa,tipo,valor,conta_id,categoria_id,grupo,subgrupo')
+        .select('id,descricao,data_despesa,data_caixa,status,tipo,valor,conta_id,categoria_id,grupo,subgrupo')
         .eq('grupo_id', gid)
         .in('tipo', ['receita', 'despesa'])
         .or('status.is.null,status.eq.confirmada')
@@ -510,6 +515,26 @@ export default function PlanilhaScreen() {
     return { despesas, receitas, porMes, soma };
   }, [realizados, contas, categorias, meses]);
 
+  // Lista individual dos lançamentos por trás de um valor (grupo/subcategoria, num mês ou no período)
+  const abrirDrill = (tipo: TipoRecorrencia, grupoNome: string, subNome: string | null, ym: string | null) => {
+    const catPorId = new Map(categorias.map((x) => [x.id, x]));
+    const itens = realizados.filter((r) => {
+      if (r.tipo !== tipo) return false;
+      const cat = r.categoria_id ? catPorId.get(r.categoria_id) : undefined;
+      if ((r.grupo ?? cat?.grupo ?? 'Sem categoria') !== grupoNome) return false;
+      if (subNome !== null && (r.subgrupo ?? cat?.subgrupo ?? '') !== subNome) return false;
+      return ym === null || (r.data_despesa || '').slice(0, 7) === ym;
+    });
+    const contaNomes: Record<string, string> = {};
+    contas.forEach((x) => { contaNomes[x.id] = x.nome; });
+    navigation.navigate('DrillDownLancamentos', {
+      items: itens,
+      titulo: subNome ? `${grupoNome} › ${subNome}` : grupoNome,
+      subtitulo: ym ? mesLongo(ym) : `${mesLongo(meses[0])} a ${mesLongo(meses[meses.length - 1])}`,
+      contaNomes,
+    });
+  };
+
   // ── Formulário ──────────────────────────────────────────────────────────────
 
   const abrirNova = () => {
@@ -651,35 +676,54 @@ export default function PlanilhaScreen() {
   const renderGrupoGrid = (g: GrupoGrid) => {
     const aberto = !gruposFechados[g.key];
     const cor = g.tipo === 'receita' ? c.accent : c.text;
-    const celulas = (vals: Map<string, number>, total: number, negrito: boolean) => (
-      <>
-        {meses.map((ym) => {
-          const v = vals.get(ym);
-          return (
-            <Text key={ym} style={[s.celValor, negrito ? s.totalVal : s.valorTxt, { color: cor }]} numberOfLines={1}>
-              {v ? fnum(v) : ''}
-            </Text>
-          );
-        })}
-        <Text style={[s.celTotal, negrito ? s.totalVal : s.valorTxt, { color: cor }]} numberOfLines={1}>{fnum(total)}</Text>
-      </>
-    );
+    const celulas = (vals: Map<string, number>, total: number, negrito: boolean, sub: string | null) => {
+      const quem = sub ? `${g.nome} ${sub}` : g.nome;
+      return (
+        <>
+          {meses.map((ym) => {
+            const v = vals.get(ym);
+            return (
+              <Pressable
+                key={ym}
+                disabled={!v}
+                onPress={() => abrirDrill(g.tipo, g.nome, sub, ym)}
+                accessibilityRole="button"
+                accessibilityLabel={`Ver lançamentos de ${quem} em ${mesCurto(ym)}`}
+                style={s.celValor}
+              >
+                <Text style={[negrito ? s.totalVal : s.valorTxt, { color: cor }]} numberOfLines={1}>{v ? fnum(v) : ''}</Text>
+              </Pressable>
+            );
+          })}
+          <Pressable
+            onPress={() => abrirDrill(g.tipo, g.nome, sub, null)}
+            accessibilityRole="button"
+            accessibilityLabel={`Ver todos os lançamentos de ${quem} no período`}
+            style={s.celTotalBtn}
+          >
+            <Text style={[negrito ? s.totalVal : s.valorTxt, { color: cor }]} numberOfLines={1}>{fnum(total)}</Text>
+          </Pressable>
+        </>
+      );
+    };
     return (
       <View key={g.key}>
-        <Pressable
-          onPress={() => setGruposFechados((m) => ({ ...m, [g.key]: aberto }))}
-          accessibilityRole="button"
-          accessibilityLabel={`${g.nome}: ${aberto ? 'recolher' : 'expandir'} subcategorias`}
-          accessibilityState={{ expanded: aberto }}
-          style={[s.linha, s.linhaGrupo]}
-        >
-          <Text style={[s.celLabel, s.totalNome]} numberOfLines={2}>{aberto ? '▾' : '▸'} {g.nome}</Text>
-          {celulas(g.vals, g.total, true)}
-        </Pressable>
+        <View style={[s.linha, s.linhaGrupo]}>
+          <Pressable
+            onPress={() => setGruposFechados((m) => ({ ...m, [g.key]: aberto }))}
+            accessibilityRole="button"
+            accessibilityLabel={`${g.nome}: ${aberto ? 'recolher' : 'expandir'} subcategorias`}
+            accessibilityState={{ expanded: aberto }}
+            style={s.celLabel}
+          >
+            <Text style={s.totalNome} numberOfLines={2}>{aberto ? '▾' : '▸'} {g.nome}</Text>
+          </Pressable>
+          {celulas(g.vals, g.total, true, null)}
+        </View>
         {aberto && g.itens.map((it) => (
           <View key={it.key} style={s.linha}>
             <Text style={[s.celLabel, s.sub, s.cmpSub]} numberOfLines={2}>{it.nome || '(sem subcategoria)'}</Text>
-            {celulas(it.vals, it.total, false)}
+            {celulas(it.vals, it.total, false, it.nome)}
           </View>
         ))}
       </View>
@@ -692,25 +736,43 @@ export default function PlanilhaScreen() {
     const difG = dif(g.previsto, g.realizado);
     return (
       <View key={g.key}>
-        <Pressable
-          onPress={() => setGruposFechados((m) => ({ ...m, [g.key]: aberto }))}
-          accessibilityRole="button"
-          accessibilityLabel={`${g.nome}: ${aberto ? 'recolher' : 'expandir'} subcategorias`}
-          accessibilityState={{ expanded: aberto }}
-          style={[s.linha, s.linhaGrupo]}
-        >
-          <Text style={[s.totalNome, s.cmpNome]} numberOfLines={2}>{aberto ? '▾' : '▸'} {g.nome}</Text>
+        <View style={[s.linha, s.linhaGrupo]}>
+          <Pressable
+            onPress={() => setGruposFechados((m) => ({ ...m, [g.key]: aberto }))}
+            accessibilityRole="button"
+            accessibilityLabel={`${g.nome}: ${aberto ? 'recolher' : 'expandir'} subcategorias`}
+            accessibilityState={{ expanded: aberto }}
+            style={s.cmpNomeBtn}
+          >
+            <Text style={s.totalNome} numberOfLines={2}>{aberto ? '▾' : '▸'} {g.nome}</Text>
+          </Pressable>
           <Text style={[s.totalVal, s.cmpNum, { color: c.muted }]}>{g.previsto ? fnum(g.previsto) : '—'}</Text>
-          <Text style={[s.totalVal, s.cmpNum, { color: c.text }]}>{g.realizado ? fnum(g.realizado) : '—'}</Text>
+          <Pressable
+            disabled={!g.realizado}
+            onPress={() => abrirDrill(g.tipo, g.nome, null, startYm)}
+            accessibilityRole="button"
+            accessibilityLabel={`Ver lançamentos de ${g.nome} em ${mesCurto(startYm)}`}
+            style={s.cmpNumBtn}
+          >
+            <Text style={[s.totalVal, { color: c.text }]}>{g.realizado ? fnum(g.realizado) : '—'}</Text>
+          </Pressable>
           <Text style={[s.totalVal, s.cmpNum, { color: corDif(difG) }]}>{fsig(difG)}</Text>
-        </Pressable>
+        </View>
         {aberto && g.itens.map((l) => {
           const d = dif(l.previsto, l.realizado);
           return (
             <View key={l.key} style={s.linha}>
               <Text style={[s.sub, s.cmpNome, s.cmpSub]} numberOfLines={2}>{l.subNome || '(sem subcategoria)'}</Text>
               <Text style={[s.cmpNum, { color: c.muted }]}>{l.previsto ? fnum(l.previsto) : '—'}</Text>
-              <Text style={[s.cmpNum, { color: c.text }]}>{l.realizado ? fnum(l.realizado) : '—'}</Text>
+              <Pressable
+                disabled={!l.realizado}
+                onPress={() => abrirDrill(l.tipo, l.grupoNome, l.subNome, startYm)}
+                accessibilityRole="button"
+                accessibilityLabel={`Ver lançamentos de ${l.grupoNome} ${l.subNome} em ${mesCurto(startYm)}`}
+                style={s.cmpNumBtn}
+              >
+                <Text style={[s.valorTxt, { color: c.text }]}>{l.realizado ? fnum(l.realizado) : '—'}</Text>
+              </Pressable>
               <Text style={[s.cmpNum, { color: corDif(d) }]}>{fsig(d)}</Text>
             </View>
           );
@@ -1186,6 +1248,9 @@ function makeStyles(c: ReturnType<typeof useAppTheme>['colors']) {
     secao: { color: c.muted, fontSize: 11, fontWeight: '700', letterSpacing: 0.8, textTransform: 'uppercase', marginTop: 14, marginBottom: 4, paddingHorizontal: 10 },
     cmpNome: { flex: 2, minWidth: 110, paddingHorizontal: 10, paddingVertical: 6 },
     linhaGrupo: { backgroundColor: c.surface, minHeight: 44 },
+    celTotalBtn: { width: TOTAL_W, paddingHorizontal: 8, alignItems: 'flex-end', justifyContent: 'center', minHeight: 36 },
+    cmpNomeBtn: { flex: 2, minWidth: 110, paddingHorizontal: 10, paddingVertical: 6 },
+    cmpNumBtn: { flex: 1, minWidth: 74, paddingHorizontal: 6, alignItems: 'flex-end', justifyContent: 'center', minHeight: 36 },
     cmpSub: { paddingLeft: 28, fontSize: 12 },
     cmpNum: { flex: 1, minWidth: 74, paddingHorizontal: 6, fontSize: 12, fontWeight: '500', textAlign: 'right' },
 
