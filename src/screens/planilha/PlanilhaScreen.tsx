@@ -58,6 +58,7 @@ type Previsao = {
 };
 
 type Realizado = {
+  data_despesa: string | null;
   tipo: TipoRecorrencia;
   valor: number | null;
   conta_id: string | null;
@@ -107,7 +108,18 @@ type FormState = {
   categoriaId: string | null;
 };
 
-type Modo = 'previsoes' | 'comparar';
+type ItemGrid = { key: string; nome: string; vals: Map<string, number>; total: number };
+
+type GrupoGrid = {
+  key: string;
+  tipo: TipoRecorrencia;
+  nome: string;
+  vals: Map<string, number>;
+  total: number;
+  itens: ItemGrid[];
+};
+
+type Modo = 'previsoes' | 'realizado' | 'comparar';
 
 const MESES_SHORT = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 const JANELAS: Array<{ n: 3 | 6 | 12; label: string }> = [
@@ -204,18 +216,18 @@ export default function PlanilhaScreen() {
     setPrevisoes(todas);
   }, []);
 
-  const carregarRealizados = useCallback(async (gid: string, ym: string) => {
+  const carregarRealizados = useCallback(async (gid: string, ini: string, fim: string) => {
     const PAGE = 1000;
     const todas: Realizado[] = [];
     for (let from = 0; from < 50 * PAGE; from += PAGE) {
       const { data, error } = await supabase
         .from('transacoes')
-        .select('id,tipo,valor,conta_id,categoria_id,grupo,subgrupo')
+        .select('id,data_despesa,tipo,valor,conta_id,categoria_id,grupo,subgrupo')
         .eq('grupo_id', gid)
         .in('tipo', ['receita', 'despesa'])
         .or('status.is.null,status.eq.confirmada')
-        .gte('data_despesa', `${ym}-01`)
-        .lte('data_despesa', fimDoMes(ym))
+        .gte('data_despesa', `${ini}-01`)
+        .lte('data_despesa', fimDoMes(fim))
         .order('id', { ascending: true })
         .range(from, from + PAGE - 1);
       if (error) throw new Error(`Não foi possível carregar o realizado. (${error.message})`);
@@ -271,8 +283,10 @@ export default function PlanilhaScreen() {
 
       if (modo === 'previsoes') {
         await carregarPrevisoes(gid, meses[0], meses[meses.length - 1]);
+      } else if (modo === 'realizado') {
+        await carregarRealizados(gid, meses[0], meses[meses.length - 1]);
       } else {
-        await Promise.all([carregarPrevisoes(gid, startYm, startYm), carregarRealizados(gid, startYm)]);
+        await Promise.all([carregarPrevisoes(gid, startYm, startYm), carregarRealizados(gid, startYm, startYm)]);
       }
     } catch (e: any) {
       setErro(e?.message || 'Erro ao carregar a planilha.');
@@ -437,6 +451,65 @@ export default function PlanilhaScreen() {
     };
   }, [previsoes, realizados, contas, categorias, startYm]);
 
+  // ── Modelo: realizado mês a mês por grupo e subcategoria ────────────────────
+
+  const gridReal = useMemo(() => {
+    const tipoConta = new Map(contas.map((x) => [x.id, (x.tipo || '').toLowerCase()]));
+    const catPorId = new Map(categorias.map((x) => [x.id, x]));
+    const somar = (m: Map<string, number>, ym: string, v: number) => m.set(ym, (m.get(ym) ?? 0) + v);
+
+    const grupos = new Map<string, Omit<GrupoGrid, 'itens'> & { itens: Map<string, ItemGrid> }>();
+    for (const r of realizados) {
+      const ym = (r.data_despesa || '').slice(0, 7);
+      if (!meses.includes(ym)) continue;
+      const cat = r.categoria_id ? catPorId.get(r.categoria_id) : undefined;
+      const gNome = r.grupo ?? cat?.grupo ?? 'Sem categoria';
+      const sNome = r.subgrupo ?? cat?.subgrupo ?? '';
+      const v0 = Number(r.valor || 0);
+      // Cartão: valor negativo é crédito (abate a despesa); nas demais contas vale o módulo.
+      const v = tipoConta.get(r.conta_id || '') === 'cartao' ? v0 : Math.abs(v0);
+
+      const gk = `${r.tipo}|${gNome}`;
+      let g = grupos.get(gk);
+      if (!g) {
+        g = { key: `r|${gk}`, tipo: r.tipo, nome: gNome, vals: new Map(), total: 0, itens: new Map() };
+        grupos.set(gk, g);
+      }
+      somar(g.vals, ym, v);
+      g.total += v;
+
+      let it = g.itens.get(sNome);
+      if (!it) {
+        it = { key: `${g.key}|${sNome}`, nome: sNome, vals: new Map(), total: 0 };
+        g.itens.set(sNome, it);
+      }
+      somar(it.vals, ym, v);
+      it.total += v;
+    }
+
+    const porTotal = <T extends { total: number }>(a: T, b: T) => b.total - a.total;
+    const montar = (tipo: TipoRecorrencia): GrupoGrid[] =>
+      Array.from(grupos.values())
+        .filter((g) => g.tipo === tipo)
+        .map((g) => ({ ...g, itens: Array.from(g.itens.values()).sort(porTotal) }))
+        .sort(porTotal);
+
+    const despesas = montar('despesa');
+    const receitas = montar('receita');
+    let acumulado = 0;
+    const porMes = meses.map((ym) => {
+      const rec = receitas.reduce((a, g) => a + (g.vals.get(ym) ?? 0), 0);
+      const des = despesas.reduce((a, g) => a + (g.vals.get(ym) ?? 0), 0);
+      acumulado += rec - des;
+      return { ym, receitas: rec, despesas: des, resultado: rec - des, acumulado };
+    });
+    const soma = porMes.reduce(
+      (a, t) => ({ receitas: a.receitas + t.receitas, despesas: a.despesas + t.despesas }),
+      { receitas: 0, despesas: 0 }
+    );
+    return { despesas, receitas, porMes, soma };
+  }, [realizados, contas, categorias, meses]);
+
   // ── Formulário ──────────────────────────────────────────────────────────────
 
   const abrirNova = () => {
@@ -571,9 +644,47 @@ export default function PlanilhaScreen() {
 
   const tabelaW = LABEL_W + meses.length * COL_W + TOTAL_W;
   const corDif = (v: number) => (v >= 0 ? c.accent : c.danger);
-  const tituloPeriodo = modo === 'previsoes'
-    ? `${mesLongo(meses[0])} a ${mesLongo(meses[meses.length - 1])}`
-    : mesLongo(startYm);
+  const tituloPeriodo = modo === 'comparar'
+    ? mesLongo(startYm)
+    : `${mesLongo(meses[0])} a ${mesLongo(meses[meses.length - 1])}`;
+
+  const renderGrupoGrid = (g: GrupoGrid) => {
+    const aberto = !gruposFechados[g.key];
+    const cor = g.tipo === 'receita' ? c.accent : c.text;
+    const celulas = (vals: Map<string, number>, total: number, negrito: boolean) => (
+      <>
+        {meses.map((ym) => {
+          const v = vals.get(ym);
+          return (
+            <Text key={ym} style={[s.celValor, negrito ? s.totalVal : s.valorTxt, { color: cor }]} numberOfLines={1}>
+              {v ? fnum(v) : ''}
+            </Text>
+          );
+        })}
+        <Text style={[s.celTotal, negrito ? s.totalVal : s.valorTxt, { color: cor }]} numberOfLines={1}>{fnum(total)}</Text>
+      </>
+    );
+    return (
+      <View key={g.key}>
+        <Pressable
+          onPress={() => setGruposFechados((m) => ({ ...m, [g.key]: aberto }))}
+          accessibilityRole="button"
+          accessibilityLabel={`${g.nome}: ${aberto ? 'recolher' : 'expandir'} subcategorias`}
+          accessibilityState={{ expanded: aberto }}
+          style={[s.linha, s.linhaGrupo]}
+        >
+          <Text style={[s.celLabel, s.totalNome]} numberOfLines={2}>{aberto ? '▾' : '▸'} {g.nome}</Text>
+          {celulas(g.vals, g.total, true)}
+        </Pressable>
+        {aberto && g.itens.map((it) => (
+          <View key={it.key} style={s.linha}>
+            <Text style={[s.celLabel, s.sub, s.cmpSub]} numberOfLines={2}>{it.nome || '(sem subcategoria)'}</Text>
+            {celulas(it.vals, it.total, false)}
+          </View>
+        ))}
+      </View>
+    );
+  };
 
   const renderGrupoComparar = (g: GrupoComparar) => {
     const aberto = !gruposFechados[g.key];
@@ -639,7 +750,7 @@ export default function PlanilhaScreen() {
         </View>
 
         <View style={[s.grupoBotoes, { marginBottom: 10 }]}>
-          {([['previsoes', 'Previsões'], ['comparar', 'Previsto × Realizado']] as const).map(([m, label]) => (
+          {([['previsoes', 'Previsões'], ['realizado', 'Realizado'], ['comparar', 'Previsto × Realizado']] as const).map(([m, label]) => (
             <Pressable
               key={m}
               onPress={() => setModo(m)}
@@ -654,7 +765,7 @@ export default function PlanilhaScreen() {
         </View>
 
         <View style={s.controles}>
-          {modo === 'previsoes' ? (
+          {modo !== 'comparar' ? (
             <View style={s.grupoBotoes}>
               {JANELAS.map((j) => {
                 const ativo = nMeses === j.n;
@@ -763,6 +874,52 @@ export default function PlanilhaScreen() {
               </View>
             </ScrollView>
           )
+        ) : modo === 'realizado' ? (
+          gridReal.despesas.length + gridReal.receitas.length === 0 ? (
+            <View style={s.vazio}>
+              <Text style={s.vazioTitulo}>Nenhum lançamento confirmado neste período</Text>
+            </View>
+          ) : (
+            <ScrollView horizontal showsHorizontalScrollIndicator>
+              <View style={{ width: tabelaW }}>
+                <View style={[s.linha, s.linhaCab]}>
+                  <Text style={[s.celLabel, s.cabTxt]}>CATEGORIA</Text>
+                  {meses.map((ym) => (
+                    <Text key={ym} style={[s.celValor, s.cabTxt, ym === ymDe(new Date()) && { color: c.accent }]}>{mesCurto(ym)}</Text>
+                  ))}
+                  <Text style={[s.celTotal, s.cabTxt]}>TOTAL</Text>
+                </View>
+
+                {gridReal.despesas.length > 0 && <Text style={s.secao}>Despesas</Text>}
+                {gridReal.despesas.map(renderGrupoGrid)}
+                {gridReal.receitas.length > 0 && <Text style={s.secao}>Receitas</Text>}
+                {gridReal.receitas.map(renderGrupoGrid)}
+
+                <View style={s.separador} />
+                {([
+                  { label: 'Receitas', pick: (t: typeof gridReal.porMes[number]) => t.receitas, soma: gridReal.soma.receitas, cor: c.accent },
+                  { label: 'Despesas', pick: (t: typeof gridReal.porMes[number]) => t.despesas, soma: gridReal.soma.despesas, cor: c.danger },
+                  { label: 'Resultado do mês', pick: (t: typeof gridReal.porMes[number]) => t.resultado, soma: gridReal.soma.receitas - gridReal.soma.despesas, cor: null },
+                  { label: 'Resultado acumulado', pick: (t: typeof gridReal.porMes[number]) => t.acumulado, soma: null, cor: null },
+                ] as const).map((row) => (
+                  <View key={row.label} style={[s.linha, s.linhaTotal]}>
+                    <Text style={[s.celLabel, s.totalNome]}>{row.label}</Text>
+                    {gridReal.porMes.map((t) => {
+                      const v = row.pick(t);
+                      return (
+                        <Text key={t.ym} style={[s.celValor, s.totalVal, { color: row.cor ?? corDif(v) }]} numberOfLines={1}>
+                          {fsig(v)}
+                        </Text>
+                      );
+                    })}
+                    <Text style={[s.celTotal, s.totalVal, { color: row.cor ?? corDif(row.soma ?? 0) }]} numberOfLines={1}>
+                      {row.soma === null ? '' : fsig(row.soma)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </ScrollView>
+          )
         ) : comparar.despesas.length + comparar.receitas.length === 0 ? (
           <View style={s.vazio}>
             <Text style={s.vazioTitulo}>Sem previsões nem lançamentos em {mesLongo(startYm)}</Text>
@@ -798,6 +955,8 @@ export default function PlanilhaScreen() {
         <Text style={[s.muted, { marginTop: 14 }]}>
           {modo === 'previsoes'
             ? 'Previsões são o seu orçamento: não são conciliadas pela importação e não entram nos saldos. ↻ = repete todo mês. Toque em um valor para editar.'
+            : modo === 'realizado'
+            ? 'Lançamentos confirmados por data da despesa, sem transferências. Toque em um grupo para recolher ou expandir as subcategorias. O acumulado parte do primeiro mês exibido.'
             : 'Realizado = lançamentos confirmados do mês (por data da despesa, sem transferências). Diferença positiva (verde) = dentro do orçado: gastou menos que o previsto ou recebeu mais.'}
         </Text>
       </ScrollView>
