@@ -988,6 +988,7 @@ export default function DashboardScreen() {
       efetivado: recC - despC,
       saldoAnterior,
       previstoAcumulado: saldoAnterior + rec - desp,
+      efetivadoAcumulado: saldoAnterior + recC - despC,
     };
   }, [linhasBase, contas, mesRef]);
 
@@ -1358,7 +1359,9 @@ export default function DashboardScreen() {
                 );
               })}
             </View>
-            <Text style={{ color: c.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.6 }}>SALDO PREVISTO</Text>
+            <Text style={{ color: c.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.6 }}>
+              {visaoPrevisto === 'mes' ? 'PREVISTO NO MÊS' : 'SALDO PREVISTO (FIM DO MÊS)'}
+            </Text>
             {(() => {
               const v = visaoPrevisto === 'mes' ? previstoMes.previsto : previstoMes.previstoAcumulado;
               return (
@@ -1369,8 +1372,8 @@ export default function DashboardScreen() {
             })()}
             <Text style={{ color: c.muted, fontSize: 10, marginTop: 2 }}>
               {visaoPrevisto === 'mes'
-                ? 'receitas − despesas previstas'
-                : `com saldo anterior de ${formatMoney(previstoMes.saldoAnterior)}`}
+                ? 'receitas − despesas, com pendentes'
+                : `saldo anterior ${formatMoney(previstoMes.saldoAnterior)} + previsto do mês`}
             </Text>
           </View>
 
@@ -1378,11 +1381,22 @@ export default function DashboardScreen() {
 
           <View style={{ flex: 1 }}>
             <View style={{ height: 26 }} />
-            <Text style={{ color: c.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.6 }}>EFETIVADO</Text>
-            <Text style={{ color: previstoMes.efetivado >= 0 ? c.accent : c.danger, fontSize: 22, fontWeight: '700', marginTop: 2 }} numberOfLines={1} adjustsFontSizeToFit>
-              {previstoMes.efetivado < 0 ? '-' : ''}{formatMoney(Math.abs(previstoMes.efetivado))}
+            <Text style={{ color: c.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.6 }}>
+              {visaoPrevisto === 'mes' ? 'EFETIVADO NO MÊS' : 'SALDO EFETIVADO (HOJE)'}
             </Text>
-            <Text style={{ color: c.muted, fontSize: 10, marginTop: 2 }}>só o já recebido e pago</Text>
+            {(() => {
+              const v = visaoPrevisto === 'mes' ? previstoMes.efetivado : previstoMes.efetivadoAcumulado;
+              return (
+                <Text style={{ color: v >= 0 ? c.accent : c.danger, fontSize: 22, fontWeight: '700', marginTop: 2 }} numberOfLines={1} adjustsFontSizeToFit>
+                  {v < 0 ? '-' : ''}{formatMoney(Math.abs(v))}
+                </Text>
+              );
+            })()}
+            <Text style={{ color: c.muted, fontSize: 10, marginTop: 2 }}>
+              {visaoPrevisto === 'mes'
+                ? 'só o já recebido e pago'
+                : `saldo anterior ${formatMoney(previstoMes.saldoAnterior)} + o já recebido e pago`}
+            </Text>
           </View>
         </View>
 
