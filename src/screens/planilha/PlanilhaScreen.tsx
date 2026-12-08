@@ -78,7 +78,23 @@ type LinhaPlanilha = {
   total: number;
 };
 
-type LinhaComparar = { key: string; tipo: TipoRecorrencia; label: string; previsto: number; realizado: number };
+type LinhaComparar = {
+  key: string;
+  tipo: TipoRecorrencia;
+  grupoNome: string;
+  subNome: string;
+  previsto: number;
+  realizado: number;
+};
+
+type GrupoComparar = {
+  key: string;
+  tipo: TipoRecorrencia;
+  nome: string;
+  previsto: number;
+  realizado: number;
+  itens: LinhaComparar[];
+};
 
 type FormState = {
   prevId: string | null; // null = nova
@@ -159,6 +175,7 @@ export default function PlanilhaScreen() {
   const [startYm, setStartYm] = useState(() => ymDe(new Date()));
   const [nMeses, setNMeses] = useState<3 | 6 | 12>(6);
 
+  const [gruposFechados, setGruposFechados] = useState<Record<string, boolean>>({});
   const [form, setForm] = useState<FormState | null>(null);
   const [buscaCat, setBuscaCat] = useState('');
   const [salvando, setSalvando] = useState(false);
@@ -359,9 +376,14 @@ export default function PlanilhaScreen() {
       let l = map.get(key);
       if (!l) {
         const cat = catId ? catPorId.get(catId) : undefined;
-        const g = grupo ?? cat?.grupo;
-        const sg = sub ?? cat?.subgrupo;
-        l = { key, tipo, label: g ? `${g}${sg ? ` › ${sg}` : ''}` : 'Sem categoria', previsto: 0, realizado: 0 };
+        l = {
+          key,
+          tipo,
+          grupoNome: grupo ?? cat?.grupo ?? 'Sem categoria',
+          subNome: sub ?? cat?.subgrupo ?? '',
+          previsto: 0,
+          realizado: 0,
+        };
         map.set(key, l);
       }
       return l;
@@ -378,12 +400,31 @@ export default function PlanilhaScreen() {
       linha(r.tipo, r.categoria_id, r.grupo, r.subgrupo).realizado += efetivo;
     }
 
-    const ordenar = (a: LinhaComparar, b: LinhaComparar) =>
+    const ordenar = <T extends { previsto: number; realizado: number }>(a: T, b: T) =>
       Math.max(b.previsto, b.realizado) - Math.max(a.previsto, a.realizado);
-    const todas = Array.from(map.values());
-    const despesas = todas.filter((l) => l.tipo === 'despesa').sort(ordenar);
-    const receitas = todas.filter((l) => l.tipo === 'receita').sort(ordenar);
-    const soma = (ls: LinhaComparar[], k: 'previsto' | 'realizado') => ls.reduce((a, l) => a + l[k], 0);
+
+    const agrupar = (tipo: TipoRecorrencia): GrupoComparar[] => {
+      const grupos = new Map<string, GrupoComparar>();
+      for (const l of map.values()) {
+        if (l.tipo !== tipo) continue;
+        const key = `${tipo}|${l.grupoNome}`;
+        let g = grupos.get(key);
+        if (!g) {
+          g = { key, tipo, nome: l.grupoNome, previsto: 0, realizado: 0, itens: [] };
+          grupos.set(key, g);
+        }
+        g.previsto += l.previsto;
+        g.realizado += l.realizado;
+        g.itens.push(l);
+      }
+      const out = Array.from(grupos.values()).sort(ordenar);
+      out.forEach((g) => g.itens.sort(ordenar));
+      return out;
+    };
+
+    const despesas = agrupar('despesa');
+    const receitas = agrupar('receita');
+    const soma = (gs: GrupoComparar[], k: 'previsto' | 'realizado') => gs.reduce((a, g) => a + g[k], 0);
     return {
       despesas,
       receitas,
@@ -534,14 +575,35 @@ export default function PlanilhaScreen() {
     ? `${mesLongo(meses[0])} a ${mesLongo(meses[meses.length - 1])}`
     : mesLongo(startYm);
 
-  const renderLinhaComparar = (l: LinhaComparar) => {
-    const dif = l.tipo === 'despesa' ? l.previsto - l.realizado : l.realizado - l.previsto;
+  const renderGrupoComparar = (g: GrupoComparar) => {
+    const aberto = !gruposFechados[g.key];
+    const dif = (p: number, r: number) => (g.tipo === 'despesa' ? p - r : r - p);
+    const difG = dif(g.previsto, g.realizado);
     return (
-      <View key={l.key} style={s.linha}>
-        <Text style={[s.nome, s.cmpNome]} numberOfLines={2}>{l.label}</Text>
-        <Text style={[s.cmpNum, { color: c.muted }]}>{l.previsto ? fnum(l.previsto) : '—'}</Text>
-        <Text style={[s.cmpNum, { color: c.text }]}>{l.realizado ? fnum(l.realizado) : '—'}</Text>
-        <Text style={[s.cmpNum, { color: corDif(dif) }]}>{fsig(dif)}</Text>
+      <View key={g.key}>
+        <Pressable
+          onPress={() => setGruposFechados((m) => ({ ...m, [g.key]: aberto }))}
+          accessibilityRole="button"
+          accessibilityLabel={`${g.nome}: ${aberto ? 'recolher' : 'expandir'} subcategorias`}
+          accessibilityState={{ expanded: aberto }}
+          style={[s.linha, s.linhaGrupo]}
+        >
+          <Text style={[s.totalNome, s.cmpNome]} numberOfLines={2}>{aberto ? '▾' : '▸'} {g.nome}</Text>
+          <Text style={[s.totalVal, s.cmpNum, { color: c.muted }]}>{g.previsto ? fnum(g.previsto) : '—'}</Text>
+          <Text style={[s.totalVal, s.cmpNum, { color: c.text }]}>{g.realizado ? fnum(g.realizado) : '—'}</Text>
+          <Text style={[s.totalVal, s.cmpNum, { color: corDif(difG) }]}>{fsig(difG)}</Text>
+        </Pressable>
+        {aberto && g.itens.map((l) => {
+          const d = dif(l.previsto, l.realizado);
+          return (
+            <View key={l.key} style={s.linha}>
+              <Text style={[s.sub, s.cmpNome, s.cmpSub]} numberOfLines={2}>{l.subNome || '(sem subcategoria)'}</Text>
+              <Text style={[s.cmpNum, { color: c.muted }]}>{l.previsto ? fnum(l.previsto) : '—'}</Text>
+              <Text style={[s.cmpNum, { color: c.text }]}>{l.realizado ? fnum(l.realizado) : '—'}</Text>
+              <Text style={[s.cmpNum, { color: corDif(d) }]}>{fsig(d)}</Text>
+            </View>
+          );
+        })}
       </View>
     );
   };
@@ -716,11 +778,11 @@ export default function PlanilhaScreen() {
             </View>
 
             {comparar.despesas.length > 0 && <Text style={s.secao}>Despesas</Text>}
-            {comparar.despesas.map(renderLinhaComparar)}
+            {comparar.despesas.map(renderGrupoComparar)}
             {comparar.despesas.length > 0 && renderTotalComparar('Total despesas', comparar.tot.desPrev, comparar.tot.desReal, 'despesa')}
 
             {comparar.receitas.length > 0 && <Text style={s.secao}>Receitas</Text>}
-            {comparar.receitas.map(renderLinhaComparar)}
+            {comparar.receitas.map(renderGrupoComparar)}
             {comparar.receitas.length > 0 && renderTotalComparar('Total receitas', comparar.tot.recPrev, comparar.tot.recReal, 'receita')}
 
             <View style={s.separador} />
@@ -964,6 +1026,8 @@ function makeStyles(c: ReturnType<typeof useAppTheme>['colors']) {
     totalVal: { fontSize: 12, fontWeight: '700', textAlign: 'right' },
     secao: { color: c.muted, fontSize: 11, fontWeight: '700', letterSpacing: 0.8, textTransform: 'uppercase', marginTop: 14, marginBottom: 4, paddingHorizontal: 10 },
     cmpNome: { flex: 2, minWidth: 110, paddingHorizontal: 10, paddingVertical: 6 },
+    linhaGrupo: { backgroundColor: c.surface, minHeight: 44 },
+    cmpSub: { paddingLeft: 28, fontSize: 12 },
     cmpNum: { flex: 1, minWidth: 74, paddingHorizontal: 6, fontSize: 12, fontWeight: '500', textAlign: 'right' },
 
     backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center', padding: 16 },
