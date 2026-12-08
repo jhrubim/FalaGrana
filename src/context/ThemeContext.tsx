@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const STORAGE_KEY = '@fg_theme_mode';
@@ -43,31 +44,46 @@ export const DARK_COLORS: FgColors = {
   onLight:     '#0d1117',
 };
 
+// Tema claro "pastel": fundo verde-sálvia suave e cards off-white (sem branco puro),
+// para descansar a vista e manter o contraste entre fundo e card.
 export const CLEAN_COLORS: FgColors = {
-  bg:          '#f6f8fa',
-  surface:     '#ffffff',
-  elevated:    '#f0f9f1',
-  surface2:    '#ffffff',
-  surface3:    '#f0f9f1',
+  bg:          '#e9f0ea',
+  surface:     '#f6f9f6',
+  elevated:    '#dcebdf',
+  surface2:    '#f6f9f6',
+  surface3:    '#dcebdf',
   transparent: 'transparent',
-  border:      '#d0d7de',
-  borderSoft:  '#9dd49d',
-  divider:     '#d0d7de',
-  text:        '#1f2328',
-  muted:       '#636c76',
-  muted2:      '#2d6a2d',
-  accent:      '#16a34a',
-  accentSoft:  'rgba(22,163,74,0.12)',
-  warn:        '#d97706',
-  warning:     '#d97706',
-  warnSoft:    'rgba(217,119,6,0.12)',
-  danger:      '#d1242f',
-  dangerSoft:  'rgba(209,36,47,0.12)',
-  info:        '#2563eb',
-  infoSoft:    'rgba(37,99,235,0.12)',
-  accent2:     '#2563eb',
-  onLight:     '#ffffff',
+  border:      '#c8d6cb',
+  borderSoft:  '#a3c9ad',
+  divider:     '#c8d6cb',
+  text:        '#1f2a24',
+  muted:       '#5b6b61',
+  muted2:      '#2d6a45',
+  accent:      '#15803d',
+  accentSoft:  'rgba(21,128,61,0.13)',
+  warn:        '#b45309',
+  warning:     '#b45309',
+  warnSoft:    'rgba(180,83,9,0.13)',
+  danger:      '#c2272d',
+  dangerSoft:  'rgba(194,39,45,0.12)',
+  info:        '#1d4ed8',
+  infoSoft:    'rgba(29,78,216,0.12)',
+  accent2:     '#1d4ed8',
+  onLight:     '#f6f9f6',
 };
+
+/**
+ * Modo salvo, lido de forma síncrona (web) para que a paleta estática `fg` já nasça no tema certo.
+ * O app é web: trocar o tema recarrega a página, o que atualiza também os estilos montados na inicialização.
+ */
+export function modoInicial(): ThemeMode {
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_KEY) === 'clean') return 'clean';
+  } catch {
+    // sem acesso ao storage: segue no escuro
+  }
+  return 'dark';
+}
 
 type ThemeCtx = {
   mode: ThemeMode;
@@ -82,7 +98,7 @@ const ThemeContext = createContext<ThemeCtx>({
 });
 
 export function AppThemeProvider({ children }: { children: React.ReactNode }) {
-  const [mode, setMode] = useState<ThemeMode>('dark');
+  const [mode, setMode] = useState<ThemeMode>(modoInicial);
 
   useEffect(() => {
     AsyncStorage.getItem(STORAGE_KEY).then((v) => {
@@ -91,12 +107,19 @@ export function AppThemeProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const toggle = useCallback(() => {
-    setMode((m) => {
-      const next: ThemeMode = m === 'dark' ? 'clean' : 'dark';
-      AsyncStorage.setItem(STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
+    const next: ThemeMode = mode === 'dark' ? 'clean' : 'dark';
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(STORAGE_KEY, next); // síncrono: precisa estar salvo antes de recarregar
+      } catch {
+        // ignora
+      }
+      window.location.reload();
+      return;
+    }
+    AsyncStorage.setItem(STORAGE_KEY, next);
+    setMode(next);
+  }, [mode]);
 
   return (
     <ThemeContext.Provider value={{ mode, colors: mode === 'dark' ? DARK_COLORS : CLEAN_COLORS, toggle }}>

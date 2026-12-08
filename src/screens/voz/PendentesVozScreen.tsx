@@ -272,7 +272,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(246,196,83,0.15)', borderWidth: 1, borderColor: 'rgba(246,196,83,0.3)',
     borderRadius: fg.radius.pill, paddingHorizontal: 6, paddingVertical: 2,
   },
-  pendenteBadgeText: { color: '#f6c453', fontSize: 9, fontWeight: '700' },
+  pendenteBadgeText: { color: fg.colors.warn, fontSize: 9, fontWeight: '700' },
 
   btnExcluir: {
     width: 28, height: 28, borderRadius: 14,

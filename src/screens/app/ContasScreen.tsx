@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { supabase } from '../../lib/supabase';
+import { fg } from '../../theme/fgTheme';
 
 type GrupoAtivo = {
   grupo_id: string;
@@ -580,7 +581,7 @@ export default function ContasScreen() {
 const styles = StyleSheet.create({
   page: {
     flex: 1,
-    backgroundColor: '#0d1117',
+    backgroundColor: fg.colors.bg,
   },
   content: {
     padding: 20,
@@ -588,14 +589,14 @@ const styles = StyleSheet.create({
   },
   centered: {
     flex: 1,
-    backgroundColor: '#0d1117',
+    backgroundColor: fg.colors.bg,
     alignItems: 'center',
     justifyContent: 'center',
     padding: 24,
   },
   loadingText: {
     marginTop: 10,
-    color: '#7d8590',
+    color: fg.colors.muted,
   },
   header: {
     flexDirection: 'row',
@@ -606,21 +607,21 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 20,
     fontWeight: '500',
-    color: '#e6edf3',
+    color: fg.colors.text,
   },
   subtitle: {
     marginTop: 2,
     fontSize: 13,
     fontWeight: '400',
-    color: '#7d8590',
+    color: fg.colors.muted,
   },
   subInfo: {
     marginTop: 4,
     fontSize: 11,
-    color: '#7d8590',
+    color: fg.colors.muted,
   },
   primaryButton: {
-    backgroundColor: '#4ade80',
+    backgroundColor: fg.colors.accent,
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -630,7 +631,7 @@ const styles = StyleSheet.create({
     minHeight: 40,
   },
   primaryButtonText: {
-    color: '#0d1117',
+    color: fg.colors.bg,
     fontWeight: '700',
     fontSize: 13,
   },
@@ -643,7 +644,7 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   errorBoxText: {
-    color: '#f87171',
+    color: fg.colors.danger,
     fontWeight: '500',
     fontSize: 13,
   },
@@ -653,40 +654,40 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   filterChip: {
-    backgroundColor: '#161b22',
-    borderColor: '#21262d',
+    backgroundColor: fg.colors.surface,
+    borderColor: fg.colors.border,
     borderWidth: 1,
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 6,
   },
   filterChipActive: {
-    backgroundColor: '#111a11',
-    borderColor: '#4ade80',
+    backgroundColor: fg.colors.elevated,
+    borderColor: fg.colors.accent,
   },
   filterChipText: {
-    color: '#7d8590',
+    color: fg.colors.muted,
     fontSize: 12,
     fontWeight: '500',
   },
   filterChipTextActive: {
-    color: '#4ade80',
+    color: fg.colors.accent,
   },
   emptyBox: {
-    backgroundColor: '#161b22',
+    backgroundColor: fg.colors.surface,
     borderWidth: 1,
-    borderColor: '#21262d',
+    borderColor: fg.colors.border,
     borderRadius: 12,
     padding: 14,
   },
   emptyText: {
-    color: '#7d8590',
+    color: fg.colors.muted,
     fontSize: 13,
   },
   list: {
-    backgroundColor: '#161b22',
+    backgroundColor: fg.colors.surface,
     borderWidth: 1,
-    borderColor: '#21262d',
+    borderColor: fg.colors.border,
     borderRadius: 12,
     overflow: 'hidden',
   },
@@ -697,10 +698,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: '#21262d',
+    borderBottomColor: fg.colors.border,
   },
   listItemPressed: {
-    backgroundColor: '#0d1117',
+    backgroundColor: fg.colors.bg,
   },
   listItemInactive: {
     opacity: 0.5,
@@ -714,13 +715,13 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   listItemTitle: {
-    color: '#e6edf3',
+    color: fg.colors.text,
     fontWeight: '500',
     fontSize: 14,
   },
   listItemMeta: {
     marginTop: 3,
-    color: '#7d8590',
+    color: fg.colors.muted,
     fontSize: 12,
   },
   badge: {
@@ -732,24 +733,24 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(74,222,128,0.12)',
   },
   badgeInactive: {
-    backgroundColor: '#21262d',
+    backgroundColor: fg.colors.border,
   },
   badgeText: {
     fontSize: 11,
     fontWeight: '600',
   },
   badgeTextActive: {
-    color: '#4ade80',
+    color: fg.colors.accent,
   },
   badgeTextInactive: {
-    color: '#7d8590',
+    color: fg.colors.muted,
   },
   actionLink: {
     paddingVertical: 2,
     paddingHorizontal: 4,
   },
   actionLinkText: {
-    color: '#4ade80',
+    color: fg.colors.accent,
     fontSize: 12,
     fontWeight: '500',
     textDecorationLine: 'underline',
@@ -761,10 +762,10 @@ const styles = StyleSheet.create({
     padding: 16,
   },
   modalCard: {
-    backgroundColor: '#161b22',
+    backgroundColor: fg.colors.surface,
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#21262d',
+    borderColor: fg.colors.border,
     padding: 16,
     maxWidth: 560,
     width: '100%',
@@ -773,12 +774,12 @@ const styles = StyleSheet.create({
   modalTitle: {
     fontSize: 18,
     fontWeight: '500',
-    color: '#e6edf3',
+    color: fg.colors.text,
   },
   modalSubtitle: {
     marginTop: 2,
     marginBottom: 12,
-    color: '#7d8590',
+    color: fg.colors.muted,
     fontSize: 12,
   },
   field: {
@@ -786,7 +787,7 @@ const styles = StyleSheet.create({
   },
   label: {
     marginBottom: 6,
-    color: '#7d8590',
+    color: fg.colors.muted,
     fontWeight: '500',
     fontSize: 11,
     textTransform: 'uppercase',
@@ -794,12 +795,12 @@ const styles = StyleSheet.create({
   },
   input: {
     borderWidth: 1,
-    borderColor: '#21262d',
+    borderColor: fg.colors.border,
     borderRadius: 10,
     paddingHorizontal: 10,
     paddingVertical: 10,
-    backgroundColor: '#0d1117',
-    color: '#e6edf3',
+    backgroundColor: fg.colors.bg,
+    color: fg.colors.text,
   },
   tipoWrap: {
     flexDirection: 'row',
@@ -808,23 +809,23 @@ const styles = StyleSheet.create({
   },
   tipoChip: {
     borderWidth: 1,
-    borderColor: '#21262d',
-    backgroundColor: '#161b22',
+    borderColor: fg.colors.border,
+    backgroundColor: fg.colors.surface,
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 6,
   },
   tipoChipActive: {
-    backgroundColor: '#111a11',
-    borderColor: '#4ade80',
+    backgroundColor: fg.colors.elevated,
+    borderColor: fg.colors.accent,
   },
   tipoChipText: {
-    color: '#7d8590',
+    color: fg.colors.muted,
     fontWeight: '500',
     fontSize: 12,
   },
   tipoChipTextActive: {
-    color: '#4ade80',
+    color: fg.colors.accent,
   },
   switchRow: {
     marginTop: 2,
@@ -842,16 +843,16 @@ const styles = StyleSheet.create({
   secondaryButton: {
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: '#21262d',
+    borderColor: fg.colors.border,
     paddingHorizontal: 12,
     paddingVertical: 10,
     minWidth: 96,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#161b22',
+    backgroundColor: fg.colors.surface,
   },
   secondaryButtonText: {
-    color: '#e6edf3',
+    color: fg.colors.text,
     fontWeight: '500',
     fontSize: 13,
   },

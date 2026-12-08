@@ -12,6 +12,7 @@ import {
 import { erroLinkDeEmail, supabase } from '../../lib/supabase';
 import { useLoginLockout } from '../../hooks/useLoginLockout';
 import { useEsqueciSenha } from '../../hooks/useEsqueciSenha';
+import { fg } from '../../theme/fgTheme';
 
 function validarEmail(email: string): boolean {
   const re = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -259,7 +260,7 @@ export default function LoginScreen() {
 const styles = StyleSheet.create({
   page: {
     flex: 1,
-    backgroundColor: '#0d1117',
+    backgroundColor: fg.colors.bg,
   },
   wrapper: {
     flex: 1,
@@ -267,11 +268,11 @@ const styles = StyleSheet.create({
     padding: 20,
   },
   card: {
-    backgroundColor: '#161b22',
+    backgroundColor: fg.colors.surface,
     borderRadius: 16,
     padding: 20,
     borderWidth: 1,
-    borderColor: '#21262d',
+    borderColor: fg.colors.border,
     ...Platform.select({
       web: {
         maxWidth: 560,
@@ -284,7 +285,7 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 28,
     fontWeight: '600',
-    color: '#4ade80',
+    color: fg.colors.accent,
     textAlign: 'center',
     letterSpacing: -0.5,
   },
@@ -292,7 +293,7 @@ const styles = StyleSheet.create({
     marginTop: 6,
     marginBottom: 16,
     textAlign: 'center',
-    color: '#7d8590',
+    color: fg.colors.muted,
     fontSize: 13,
   },
   lockBox: {
@@ -305,13 +306,13 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   lockTitle: {
-    color: '#f6c453',
+    color: fg.colors.warn,
     fontSize: 13,
     fontWeight: '700',
     marginBottom: 4,
   },
   lockText: {
-    color: '#f6c453',
+    color: fg.colors.warn,
     fontSize: 12,
     opacity: 0.85,
   },
@@ -328,7 +329,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   errorBoxText: {
-    color: '#f87171',
+    color: fg.colors.danger,
     fontSize: 13,
     fontWeight: '500',
   },
@@ -342,7 +343,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   successBoxText: {
-    color: '#4ade80',
+    color: fg.colors.accent,
     fontSize: 13,
     fontWeight: '500',
     lineHeight: 19,
@@ -354,30 +355,30 @@ const styles = StyleSheet.create({
     marginBottom: 6,
     fontWeight: '500',
     fontSize: 12,
-    color: '#7d8590',
+    color: fg.colors.muted,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
   },
   input: {
     borderWidth: 1,
-    borderColor: '#21262d',
-    backgroundColor: '#0d1117',
+    borderColor: fg.colors.border,
+    backgroundColor: fg.colors.bg,
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 11,
     fontSize: 15,
-    color: '#e6edf3',
+    color: fg.colors.text,
   },
   inputError: {
-    borderColor: '#f87171',
+    borderColor: fg.colors.danger,
   },
   passwordRow: {
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: '#21262d',
+    borderColor: fg.colors.border,
     borderRadius: 10,
-    backgroundColor: '#0d1117',
+    backgroundColor: fg.colors.bg,
     overflow: 'hidden',
   },
   passwordInput: {
@@ -385,50 +386,50 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 11,
     fontSize: 15,
-    color: '#e6edf3',
+    color: fg.colors.text,
   },
   showButton: {
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderLeftWidth: 1,
-    borderLeftColor: '#21262d',
-    backgroundColor: '#161b22',
+    borderLeftColor: fg.colors.border,
+    backgroundColor: fg.colors.surface,
   },
   showButtonPressed: {
     opacity: 0.7,
   },
   showButtonText: {
-    color: '#7d8590',
+    color: fg.colors.muted,
     fontWeight: '500',
     fontSize: 13,
   },
   helper: {
     marginTop: 5,
     fontSize: 11,
-    color: '#7d8590',
+    color: fg.colors.muted,
   },
   helperError: {
     marginTop: 5,
     fontSize: 11,
-    color: '#f87171',
+    color: fg.colors.danger,
   },
   loginButton: {
     marginTop: 8,
     borderRadius: 10,
-    backgroundColor: '#4ade80',
+    backgroundColor: fg.colors.accent,
     paddingVertical: 13,
     alignItems: 'center',
     justifyContent: 'center',
     minHeight: 46,
   },
   loginButtonDisabled: {
-    backgroundColor: '#21262d',
+    backgroundColor: fg.colors.border,
   },
   loginButtonPressed: {
     opacity: 0.85,
   },
   loginButtonText: {
-    color: '#0d1117',
+    color: fg.colors.bg,
     fontWeight: '700',
     fontSize: 15,
   },
@@ -442,7 +443,7 @@ const styles = StyleSheet.create({
     opacity: 0.7,
   },
   linkText: {
-    color: '#4ade80',
+    color: fg.colors.accent,
     fontWeight: '500',
     textDecorationLine: 'underline',
     fontSize: 13,
@@ -450,7 +451,7 @@ const styles = StyleSheet.create({
   securityNote: {
     marginTop: 12,
     fontSize: 11,
-    color: '#7d8590',
+    color: fg.colors.muted,
     textAlign: 'center',
     lineHeight: 16,
   },

@@ -206,7 +206,7 @@ const styles = StyleSheet.create({
   rowMeta: { flex: 1, color: fg.colors.muted, fontSize: 11 },
   rowCaixa: { color: fg.colors.muted, fontSize: 10, fontStyle: 'italic' },
 
-  pendenteDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#f6c453' },
+  pendenteDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: fg.colors.warn },
 
   divider: { height: 1, backgroundColor: fg.colors.border, marginLeft: 62 },
 

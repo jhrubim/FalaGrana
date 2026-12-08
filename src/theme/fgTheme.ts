@@ -1,48 +1,11 @@
 // src/theme/fgTheme.ts
 // Paleta alinhada ao CLAUDE.md — Design System FalaGrana
 import { colors } from '../constants/colors';
+import { CLEAN_COLORS, DARK_COLORS, modoInicial } from '../context/ThemeContext';
 
+// A paleta segue o tema salvo (escuro ou claro pastel) já no carregamento do app.
 export const fg = {
-  colors: {
-    // Fundos
-    bg:       colors.bg.base,
-    surface:  colors.bg.surface,
-    elevated: colors.bg.elevated,
-
-    // Aliases mantidos para compatibilidade com código existente
-    surface2: colors.bg.surface,
-    surface3: colors.bg.elevated,
-
-    transparent: 'transparent',
-
-    // Bordas
-    border:     colors.border.default,
-    borderSoft: colors.border.accent,
-    divider:    colors.border.default,
-
-    // Texto
-    text:   colors.text.primary,
-    muted:  colors.text.secondary,
-    muted2: colors.text.accent,
-
-    // Acentos semânticos
-    accent:     colors.green,
-    accentSoft: 'rgba(74,222,128,0.15)',
-
-    warn:     '#f6c453',
-    warning:  '#f6c453',
-    warnSoft: 'rgba(246,196,83,0.15)',
-
-    danger:     colors.red,
-    dangerSoft: 'rgba(248,113,113,0.15)',
-
-    info:     '#60a5fa',
-    infoSoft: 'rgba(96,165,250,0.15)',
-
-    accent2: '#60a5fa',
-
-    onLight: colors.bg.base,
-  },
+  colors: { ...(modoInicial() === 'clean' ? CLEAN_COLORS : DARK_COLORS) },
 
   radius: {
     sm:   10,

@@ -1087,7 +1087,7 @@ const styles = StyleSheet.create({
   rowStatusRow: { flexDirection: 'row', alignItems: 'center' },
   pendenteDot: {
     width: 7, height: 7, borderRadius: 4,
-    backgroundColor: '#f6c453', marginRight: 4,
+    backgroundColor: fg.colors.warn, marginRight: 4,
   },
   deleteText: { color: fg.colors.danger, fontSize: 11, fontWeight: '500' },
 

@@ -17,6 +17,7 @@ import {
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { supabase } from '../../lib/supabase';
 import { useAppTheme } from '../../context/ThemeContext';
+import { fg } from '../../theme/fgTheme';
 
 type GrupoAtivo = {
   grupo_id: string;
@@ -1838,26 +1839,26 @@ export default function DashboardScreen() {
 
 const styles = StyleSheet.create({
   sectionTitle: {
-    color: '#7d8590',
+    color: fg.colors.muted,
     fontWeight: '600',
     fontSize: 11,
     letterSpacing: 0.8,
     textTransform: 'uppercase',
   },
-  sectionHint: { marginTop: 4, color: '#7d8590', fontWeight: '400', fontSize: 11 },
+  sectionHint: { marginTop: 4, color: fg.colors.muted, fontWeight: '400', fontSize: 11 },
 
-  pos: { color: '#4ade80' },
-  neg: { color: '#f87171' },
+  pos: { color: fg.colors.accent },
+  neg: { color: fg.colors.danger },
 
   periodInput: {
     flex: 1,
     borderWidth: 1,
-    borderColor: '#21262d',
-    backgroundColor: '#0d1117',
+    borderColor: fg.colors.border,
+    backgroundColor: fg.colors.bg,
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: Platform.OS === 'web' ? 10 : 12,
-    color: '#e6edf3',
+    color: fg.colors.text,
     fontWeight: '400',
     fontSize: 13,
   },
@@ -1867,11 +1868,11 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     flexBasis: 140,
     padding: 12,
-    backgroundColor: '#161b22',
-    borderColor: '#21262d',
+    backgroundColor: fg.colors.surface,
+    borderColor: fg.colors.border,
     borderRadius: 12,
   },
-  accountName: { color: '#e6edf3', fontWeight: '600', fontSize: 12, marginTop: 2 },
-  accountType: { color: '#7d8590', fontWeight: '400', fontSize: 10, letterSpacing: 0.5, textTransform: 'uppercase' },
+  accountName: { color: fg.colors.text, fontWeight: '600', fontSize: 12, marginTop: 2 },
+  accountType: { color: fg.colors.muted, fontWeight: '400', fontSize: 10, letterSpacing: 0.5, textTransform: 'uppercase' },
   accountSaldo: { marginTop: 6, fontWeight: '600', fontSize: 13 },
 });

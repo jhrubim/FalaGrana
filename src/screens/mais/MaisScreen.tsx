@@ -4,6 +4,7 @@ import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { AppStackParamList } from '../../navigation/AppStack';
 import { supabase } from '../../lib/supabase';
+import { fg } from '../../theme/fgTheme';
 
 type NavProp = NativeStackNavigationProp<AppStackParamList>;
 
@@ -52,7 +53,7 @@ export default function MaisScreen() {
       </TouchableOpacity>
 
       <TouchableOpacity style={[styles.item, styles.logout]} onPress={handleLogout} accessibilityLabel="Sair da conta">
-        <Text style={[styles.itemText, { color: '#f87171' }]}>Sair</Text>
+        <Text style={[styles.itemText, { color: fg.colors.danger }]}>Sair</Text>
       </TouchableOpacity>
     </View>
   );
@@ -62,32 +63,32 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     padding: 20,
-    backgroundColor: '#0d1117',
+    backgroundColor: fg.colors.bg,
   },
   title: {
     fontSize: 20,
     fontWeight: '500',
     marginBottom: 16,
-    color: '#e6edf3',
+    color: fg.colors.text,
   },
   item: {
-    backgroundColor: '#161b22',
+    backgroundColor: fg.colors.surface,
     padding: 16,
     borderRadius: 12,
     marginBottom: 8,
     borderWidth: 1,
-    borderColor: '#21262d',
+    borderColor: fg.colors.border,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
   itemText: {
     fontWeight: '500',
-    color: '#e6edf3',
+    color: fg.colors.text,
     fontSize: 14,
   },
   itemArrow: {
-    color: '#7d8590',
+    color: fg.colors.muted,
     fontSize: 16,
   },
   logout: {
