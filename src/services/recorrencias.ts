@@ -1,7 +1,7 @@
 // src/services/recorrencias.ts
-// Lançamentos recorrentes mensais: cria o modelo e mantém as previsões (pendentes) à frente.
+// Previsões (orçamento mensal): avulsas ou geradas por uma recorrência mensal.
+// Ficam na tabela `previsoes`, separadas de `transacoes`: a importação não as concilia.
 import { supabase } from '../lib/supabase';
-import { normalizarTexto } from '../utils/importacaoExtrato';
 import { dataDoMes, mesesParaGerar, ymAdd, ymDe, HORIZONTE_MESES } from '../utils/recorrencia';
 
 export type TipoRecorrencia = 'receita' | 'despesa';
@@ -22,12 +22,11 @@ export type Recorrencia = {
   gerado_ate: string | null;
 };
 
-export type DadosRecorrencia = {
+export type DadosPrevisao = {
   tipo: TipoRecorrencia;
   descricao: string;
   valor: number;
   diaMes: number;
-  contaId: string;
   categoriaId: string;
   grupo: string | null;
   subgrupo: string | null;
@@ -39,38 +38,30 @@ async function usuarioId(): Promise<string> {
   return data.user.id;
 }
 
-/** Linha de `transacoes` para uma ocorrência (previsão pendente) de uma recorrência. */
-function linhaOcorrencia(rec: Recorrencia, userId: string, ym: string) {
-  const data = dataDoMes(ym, rec.dia_mes);
+/** Linha de `previsoes` para um mês. */
+function linhaPrevisao(
+  base: { grupoId: string; userId: string; recorrenciaId: string | null },
+  d: DadosPrevisao,
+  ym: string
+) {
   return {
-    grupo_id: rec.grupo_id,
-    usuario_id: userId,
-    conta_id: rec.conta_id,
-    categoria_id: rec.categoria_id,
-    grupo: rec.grupo,
-    subgrupo: rec.subgrupo,
-    tipo: rec.tipo,
-    data_despesa: data,
-    data_caixa: data,
-    descricao: rec.descricao,
-    descricao_normalizada: normalizarTexto(rec.descricao),
-    valor: rec.valor,
-    status: 'pendente',
-    // 'manual' + 'pendente' é o que a importação concilia automaticamente com o extrato
-    origem: 'manual',
-    eh_parcela: false,
-    parcela_numero: null,
-    total_parcelas: null,
-    parcelamento_id: null,
-    recorrencia_id: rec.id,
-    recorrencia_mes: ym,
+    grupo_id: base.grupoId,
+    usuario_id: base.userId,
+    recorrencia_id: base.recorrenciaId,
+    mes: ym,
+    data_prevista: dataDoMes(ym, d.diaMes),
+    tipo: d.tipo,
+    descricao: d.descricao.trim(),
+    valor: Math.abs(d.valor),
+    categoria_id: d.categoriaId,
+    grupo: d.grupo,
+    subgrupo: d.subgrupo,
   };
 }
 
 /**
  * Garante as previsões das recorrências ativas até HORIZONTE_MESES à frente.
- * Idempotente: o índice único (recorrencia_id, recorrencia_mes) impede duplicar.
- * Retorna quantas previsões novas foram criadas.
+ * Idempotente (índice único recorrencia_id + mes) e nunca recria o que o usuário apagou.
  */
 export async function garantirPrevisoes(grupoId: string): Promise<number> {
   const userId = await usuarioId();
@@ -89,10 +80,21 @@ export async function garantirPrevisoes(grupoId: string): Promise<number> {
     const meses = mesesParaGerar({ dataInicio: rec.data_inicio, geradoAte: rec.gerado_ate, hoje });
     if (meses.length === 0) continue;
 
-    const rows = meses.map((ym) => linhaOcorrencia(rec, userId, ym));
+    const d: DadosPrevisao = {
+      tipo: rec.tipo,
+      descricao: rec.descricao,
+      valor: rec.valor,
+      diaMes: rec.dia_mes,
+      categoriaId: rec.categoria_id ?? '',
+      grupo: rec.grupo,
+      subgrupo: rec.subgrupo,
+    };
+    const rows = meses.map((ym) =>
+      ({ ...linhaPrevisao({ grupoId, userId, recorrenciaId: rec.id }, d, ym), conta_id: rec.conta_id, categoria_id: rec.categoria_id })
+    );
     const { error: upErr } = await supabase
-      .from('transacoes')
-      .upsert(rows as any, { onConflict: 'recorrencia_id,recorrencia_mes', ignoreDuplicates: true });
+      .from('previsoes')
+      .upsert(rows, { onConflict: 'recorrencia_id,mes', ignoreDuplicates: true });
     if (upErr) throw new Error(`Não foi possível gerar previsões de "${rec.descricao}". (${upErr.message})`);
     criadas += rows.length;
 
@@ -106,8 +108,8 @@ export async function garantirPrevisoes(grupoId: string): Promise<number> {
   return criadas;
 }
 
-/** Cria a recorrência e já gera as previsões. `mesInicio` = 'AAAA-MM'. */
-export async function criarRecorrencia(grupoId: string, d: DadosRecorrencia, mesInicio: string): Promise<void> {
+/** Cria a recorrência mensal e já gera as previsões. `mesInicio` = 'AAAA-MM'. */
+export async function criarRecorrencia(grupoId: string, d: DadosPrevisao, mesInicio: string): Promise<void> {
   const userId = await usuarioId();
   const { error } = await supabase.from('recorrencias').insert({
     grupo_id: grupoId,
@@ -116,7 +118,7 @@ export async function criarRecorrencia(grupoId: string, d: DadosRecorrencia, mes
     descricao: d.descricao.trim(),
     valor: Math.abs(d.valor),
     dia_mes: d.diaMes,
-    conta_id: d.contaId,
+    conta_id: null,
     categoria_id: d.categoriaId,
     grupo: d.grupo,
     subgrupo: d.subgrupo,
@@ -127,25 +129,46 @@ export async function criarRecorrencia(grupoId: string, d: DadosRecorrencia, mes
   await garantirPrevisoes(grupoId);
 }
 
-type Ocorrencia = { id: string; recorrencia_id: string | null; recorrencia_mes: string | null; status: string | null };
-
-async function carregarOcorrencia(transacaoId: string): Promise<Ocorrencia> {
-  const { data, error } = await supabase
-    .from('transacoes')
-    .select('id, recorrencia_id, recorrencia_mes, status')
-    .eq('id', transacaoId)
-    .single();
-  if (error || !data) throw new Error('Lançamento não encontrado.');
-  return data as Ocorrencia;
+/** Cria uma previsão avulsa (só naquele mês). */
+export async function criarPrevisaoAvulsa(grupoId: string, d: DadosPrevisao, mes: string): Promise<void> {
+  const userId = await usuarioId();
+  const { error } = await supabase
+    .from('previsoes')
+    .insert(linhaPrevisao({ grupoId, userId, recorrenciaId: null }, d, mes));
+  if (error) throw new Error(`Não foi possível criar a previsão. (${error.message})`);
 }
 
-/**
- * Edita esta ocorrência e as seguintes: atualiza o modelo (para o que ainda será gerado) e as
- * ocorrências pendentes de hoje em diante. Ocorrências já pagas/recebidas depois desta não mudam.
- */
-export async function editarEAdiante(transacaoId: string, d: DadosRecorrencia): Promise<void> {
-  const oc = await carregarOcorrencia(transacaoId);
-  if (!oc.recorrencia_id || !oc.recorrencia_mes) throw new Error('Este lançamento não é recorrente.');
+type PrevisaoRef = { id: string; recorrencia_id: string | null; mes: string };
+
+async function carregarPrevisao(id: string): Promise<PrevisaoRef> {
+  const { data, error } = await supabase.from('previsoes').select('id, recorrencia_id, mes').eq('id', id).single();
+  if (error || !data) throw new Error('Previsão não encontrada.');
+  return data as PrevisaoRef;
+}
+
+function camposEditaveis(d: DadosPrevisao, ym: string) {
+  return {
+    descricao: d.descricao.trim(),
+    valor: Math.abs(d.valor),
+    categoria_id: d.categoriaId,
+    grupo: d.grupo,
+    subgrupo: d.subgrupo,
+    data_prevista: dataDoMes(ym, d.diaMes),
+    updated_at: new Date().toISOString(),
+  };
+}
+
+/** Edita só esta previsão. */
+export async function editarSoEsta(previsaoId: string, d: DadosPrevisao): Promise<void> {
+  const p = await carregarPrevisao(previsaoId);
+  const { error } = await supabase.from('previsoes').update(camposEditaveis(d, p.mes)).eq('id', p.id);
+  if (error) throw new Error(`Não foi possível atualizar a previsão. (${error.message})`);
+}
+
+/** Edita esta e as seguintes de uma recorrência (e o modelo, para o que ainda será gerado). */
+export async function editarEAdiante(previsaoId: string, d: DadosPrevisao): Promise<void> {
+  const p = await carregarPrevisao(previsaoId);
+  if (!p.recorrencia_id) return editarSoEsta(previsaoId, d);
 
   const { error: recErr } = await supabase
     .from('recorrencias')
@@ -153,74 +176,51 @@ export async function editarEAdiante(transacaoId: string, d: DadosRecorrencia): 
       descricao: d.descricao.trim(),
       valor: Math.abs(d.valor),
       dia_mes: d.diaMes,
-      conta_id: d.contaId,
       categoria_id: d.categoriaId,
       grupo: d.grupo,
       subgrupo: d.subgrupo,
       updated_at: new Date().toISOString(),
     })
-    .eq('id', oc.recorrencia_id);
+    .eq('id', p.recorrencia_id);
   if (recErr) throw new Error(`Não foi possível atualizar a recorrência. (${recErr.message})`);
 
   const { data: seguintes, error: segErr } = await supabase
-    .from('transacoes')
-    .select('id, recorrencia_mes, status')
-    .eq('recorrencia_id', oc.recorrencia_id)
-    .gte('recorrencia_mes', oc.recorrencia_mes);
-  if (segErr) throw new Error(`Não foi possível carregar as ocorrências. (${segErr.message})`);
-
-  const alvo = (seguintes || []).filter(
-    (r: any) => r.id === oc.id || (r.status || 'confirmada') === 'pendente'
-  );
+    .from('previsoes')
+    .select('id, mes')
+    .eq('recorrencia_id', p.recorrencia_id)
+    .gte('mes', p.mes);
+  if (segErr) throw new Error(`Não foi possível carregar as previsões. (${segErr.message})`);
 
   const resultados = await Promise.all(
-    alvo.map((r: any) => {
-      const data = dataDoMes(r.recorrencia_mes, d.diaMes);
-      return supabase
-        .from('transacoes')
-        .update({
-          descricao: d.descricao.trim(),
-          descricao_normalizada: normalizarTexto(d.descricao),
-          valor: Math.abs(d.valor),
-          conta_id: d.contaId,
-          categoria_id: d.categoriaId,
-          grupo: d.grupo,
-          subgrupo: d.subgrupo,
-          data_despesa: data,
-          data_caixa: data,
-        })
-        .eq('id', r.id);
-    })
+    (seguintes || []).map((r: { id: string; mes: string }) =>
+      supabase.from('previsoes').update(camposEditaveis(d, r.mes)).eq('id', r.id)
+    )
   );
   const falha = resultados.find((r) => r.error);
-  if (falha?.error) throw new Error(`Não foi possível atualizar as ocorrências. (${falha.error.message})`);
+  if (falha?.error) throw new Error(`Não foi possível atualizar as previsões. (${falha.error.message})`);
 }
 
-/** Marca esta ocorrência como paga/recebida (vira efetivado). */
-export async function confirmarOcorrencia(transacaoId: string): Promise<void> {
-  const { error } = await supabase.from('transacoes').update({ status: 'confirmada' }).eq('id', transacaoId);
-  if (error) throw new Error(`Não foi possível confirmar. (${error.message})`);
+/** Exclui só esta previsão (numa recorrência, o mês não é recriado). */
+export async function excluirPrevisao(previsaoId: string): Promise<void> {
+  const { error } = await supabase.from('previsoes').delete().eq('id', previsaoId);
+  if (error) throw new Error(`Não foi possível excluir a previsão. (${error.message})`);
 }
 
-/**
- * Encerra a recorrência a partir desta ocorrência: apaga as previsões pendentes daqui em diante
- * e para de gerar novas. O que já foi pago/recebido fica no histórico.
- */
-export async function encerrarRecorrencia(transacaoId: string): Promise<void> {
-  const oc = await carregarOcorrencia(transacaoId);
-  if (!oc.recorrencia_id || !oc.recorrencia_mes) throw new Error('Este lançamento não é recorrente.');
+/** Encerra a recorrência: apaga as previsões deste mês em diante e para de gerar novas. */
+export async function encerrarRecorrencia(previsaoId: string): Promise<void> {
+  const p = await carregarPrevisao(previsaoId);
+  if (!p.recorrencia_id) throw new Error('Esta previsão não é recorrente.');
 
   const { error: delErr } = await supabase
-    .from('transacoes')
+    .from('previsoes')
     .delete()
-    .eq('recorrencia_id', oc.recorrencia_id)
-    .eq('status', 'pendente')
-    .gte('recorrencia_mes', oc.recorrencia_mes);
+    .eq('recorrencia_id', p.recorrencia_id)
+    .gte('mes', p.mes);
   if (delErr) throw new Error(`Não foi possível apagar as previsões. (${delErr.message})`);
 
   const { error } = await supabase
     .from('recorrencias')
     .update({ ativa: false, updated_at: new Date().toISOString() })
-    .eq('id', oc.recorrencia_id);
+    .eq('id', p.recorrencia_id);
   if (error) throw new Error(`Não foi possível encerrar a recorrência. (${error.message})`);
 }

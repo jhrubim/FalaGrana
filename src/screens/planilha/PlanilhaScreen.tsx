@@ -1,5 +1,5 @@
 // src/screens/planilha/PlanilhaScreen.tsx
-// Planilha mês a mês: lançamentos recorrentes e previsões nas linhas, meses nas colunas.
+// Orçamento mensal: previsões mês a mês e comparação Previsto × Realizado por categoria.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -15,18 +15,20 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useFocusEffect } from '@react-navigation/native';
 import { supabase } from '../../lib/supabase';
 import { useAppTheme } from '../../context/ThemeContext';
 import { normalizarTexto } from '../../utils/importacaoExtrato';
 import { mesesEntre, ultimoDiaDoMes, ymAdd, ymDe } from '../../utils/recorrencia';
 import {
-  confirmarOcorrencia,
+  criarPrevisaoAvulsa,
   criarRecorrencia,
   editarEAdiante,
+  editarSoEsta,
   encerrarRecorrencia,
+  excluirPrevisao,
   garantirPrevisoes,
-  type DadosRecorrencia,
+  type DadosPrevisao,
   type TipoRecorrencia,
 } from '../../services/recorrencias';
 
@@ -42,26 +44,33 @@ type Categoria = {
   tipo_permitido: string | null;
 };
 
-type Tx = {
+type Previsao = {
   id: string;
-  tipo: 'receita' | 'despesa';
-  valor: number | null;
-  descricao: string | null;
-  data_despesa: string | null;
-  status: string | null;
   recorrencia_id: string | null;
-  recorrencia_mes: string | null;
+  mes: string;
+  data_prevista: string;
+  tipo: TipoRecorrencia;
+  descricao: string;
+  valor: number;
+  categoria_id: string | null;
+  grupo: string | null;
+  subgrupo: string | null;
+};
+
+type Realizado = {
+  tipo: TipoRecorrencia;
+  valor: number | null;
   conta_id: string | null;
   categoria_id: string | null;
   grupo: string | null;
   subgrupo: string | null;
 };
 
-type Celula = { valor: number; ids: string[]; confirmada: boolean };
+type Celula = { valor: number; id: string };
 
 type LinhaPlanilha = {
   key: string;
-  tipo: 'receita' | 'despesa';
+  tipo: TipoRecorrencia;
   descricao: string;
   dia: number;
   recorrente: boolean;
@@ -69,16 +78,20 @@ type LinhaPlanilha = {
   total: number;
 };
 
+type LinhaComparar = { key: string; tipo: TipoRecorrencia; label: string; previsto: number; realizado: number };
+
 type FormState = {
-  txId: string | null; // null = nova recorrência
+  prevId: string | null; // null = nova
+  recorrente: boolean; // nova: repetir todo mês | edição: previsão pertence a uma recorrência
   tipo: TipoRecorrencia;
   descricao: string;
   valor: string;
   dia: string;
-  contaId: string | null;
+  mes: string; // 'AAAA-MM' (previsão avulsa)
   categoriaId: string | null;
-  pendente: boolean;
 };
+
+type Modo = 'previsoes' | 'comparar';
 
 const MESES_SHORT = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 const JANELAS: Array<{ n: 3 | 6 | 12; label: string }> = [
@@ -95,11 +108,12 @@ const TOTAL_W = 104;
 
 const fnum = (v: number) =>
   Math.abs(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const fmoney = (v: number) =>
-  v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const fsig = (v: number) => `${v < 0 ? '-' : ''}${fnum(v)}`;
+const fmoney = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 const mesCurto = (ym: string) => `${MESES_SHORT[parseInt(ym.slice(5, 7), 10) - 1]} ${ym.slice(2, 4)}`;
 const mesLongo = (ym: string) => `${MESES_SHORT[parseInt(ym.slice(5, 7), 10) - 1]}/${ym.slice(0, 4)}`;
+const fimDoMes = (ym: string) => `${ym}-${String(ultimoDiaDoMes(ym)).padStart(2, '0')}`;
 
 function parseValor(txt: string): number {
   const s = String(txt || '').replace(/R\$/gi, '').replace(/\s/g, '');
@@ -127,7 +141,6 @@ function confirmar(titulo: string, msg: string): Promise<boolean> {
 // ─── Tela ─────────────────────────────────────────────────────────────────────
 
 export default function PlanilhaScreen() {
-  const navigation = useNavigation<any>();
   const { colors: c } = useAppTheme();
   const s = useMemo(() => makeStyles(c), [c]);
 
@@ -139,8 +152,10 @@ export default function PlanilhaScreen() {
   const [isViewer, setIsViewer] = useState(false);
   const [contas, setContas] = useState<Conta[]>([]);
   const [categorias, setCategorias] = useState<Categoria[]>([]);
-  const [txs, setTxs] = useState<Tx[]>([]);
+  const [previsoes, setPrevisoes] = useState<Previsao[]>([]);
+  const [realizados, setRealizados] = useState<Realizado[]>([]);
 
+  const [modo, setModo] = useState<Modo>('previsoes');
   const [startYm, setStartYm] = useState(() => ymDe(new Date()));
   const [nMeses, setNMeses] = useState<3 | 6 | 12>(6);
 
@@ -152,27 +167,45 @@ export default function PlanilhaScreen() {
 
   // ── Carga ───────────────────────────────────────────────────────────────────
 
-  const carregarJanela = useCallback(async (gid: string, ini: string, fim: string) => {
+  const carregarPrevisoes = useCallback(async (gid: string, ini: string, fim: string) => {
     const PAGE = 1000;
-    const todas: Tx[] = [];
+    const todas: Previsao[] = [];
+    for (let from = 0; from < 20 * PAGE; from += PAGE) {
+      const { data, error } = await supabase
+        .from('previsoes')
+        .select('id,recorrencia_id,mes,data_prevista,tipo,descricao,valor,categoria_id,grupo,subgrupo')
+        .eq('grupo_id', gid)
+        .gte('mes', ini)
+        .lte('mes', fim)
+        .order('mes', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, from + PAGE - 1);
+      if (error) throw new Error(`Não foi possível carregar as previsões. (${error.message})`);
+      todas.push(...((data || []) as Previsao[]));
+      if (!data || data.length < PAGE) break;
+    }
+    setPrevisoes(todas);
+  }, []);
+
+  const carregarRealizados = useCallback(async (gid: string, ym: string) => {
+    const PAGE = 1000;
+    const todas: Realizado[] = [];
     for (let from = 0; from < 50 * PAGE; from += PAGE) {
       const { data, error } = await supabase
         .from('transacoes')
-        .select('id,tipo,valor,descricao,data_despesa,status,recorrencia_id,recorrencia_mes,conta_id,categoria_id,grupo,subgrupo')
+        .select('id,tipo,valor,conta_id,categoria_id,grupo,subgrupo')
         .eq('grupo_id', gid)
         .in('tipo', ['receita', 'despesa'])
-        .gte('data_despesa', `${ini}-01`)
-        .lte('data_despesa', `${fim}-${String(ultimoDiaDoMes(fim)).padStart(2, '0')}`)
-        // só o que é planejamento: recorrências (pendentes ou já pagas) e previsões avulsas pendentes
-        .or('recorrencia_id.not.is.null,status.eq.pendente')
-        .order('data_despesa', { ascending: true })
+        .or('status.is.null,status.eq.confirmada')
+        .gte('data_despesa', `${ym}-01`)
+        .lte('data_despesa', fimDoMes(ym))
         .order('id', { ascending: true })
         .range(from, from + PAGE - 1);
-      if (error) throw new Error(`Não foi possível carregar a planilha. (${error.message})`);
-      todas.push(...((data || []) as Tx[]));
+      if (error) throw new Error(`Não foi possível carregar o realizado. (${error.message})`);
+      todas.push(...((data || []) as Realizado[]));
       if (!data || data.length < PAGE) break;
     }
-    setTxs(todas);
+    setRealizados(todas);
   }, []);
 
   const carregarTudo = useCallback(async () => {
@@ -196,7 +229,7 @@ export default function PlanilhaScreen() {
       setIsViewer(viewer);
 
       const [ct, cat] = await Promise.all([
-        supabase.from('contas').select('id, nome, tipo').eq('grupo_id', gid).order('nome'),
+        supabase.from('contas').select('id, nome, tipo').eq('grupo_id', gid),
         supabase
           .from('categorias')
           .select('id, grupo, subgrupo, tipo, tipo_permitido, ativa')
@@ -219,12 +252,17 @@ export default function PlanilhaScreen() {
         }
       }
 
-      await carregarJanela(gid, meses[0], meses[meses.length - 1]);
+      if (modo === 'previsoes') {
+        await carregarPrevisoes(gid, meses[0], meses[meses.length - 1]);
+      } else {
+        await Promise.all([carregarPrevisoes(gid, startYm, startYm), carregarRealizados(gid, startYm)]);
+      }
     } catch (e: any) {
       setErro(e?.message || 'Erro ao carregar a planilha.');
-      setTxs([]);
+      setPrevisoes([]);
+      setRealizados([]);
     }
-  }, [carregarJanela, meses]);
+  }, [carregarPrevisoes, carregarRealizados, meses, modo, startYm]);
 
   useEffect(() => {
     let vivo = true;
@@ -254,40 +292,36 @@ export default function PlanilhaScreen() {
     setRefreshing(false);
   }, [carregarTudo]);
 
-  // ── Modelo da planilha ──────────────────────────────────────────────────────
+  // ── Modelo: grade de previsões ──────────────────────────────────────────────
 
-  const mapaTx = useMemo(() => new Map(txs.map((t) => [t.id, t])), [txs]);
+  const mapaPrev = useMemo(() => new Map(previsoes.map((p) => [p.id, p])), [previsoes]);
 
   const linhas = useMemo<LinhaPlanilha[]>(() => {
     const map = new Map<string, LinhaPlanilha>();
-    for (const t of txs) {
-      const ym = (t.data_despesa || '').slice(0, 7);
-      if (!meses.includes(ym)) continue;
-      const desc = (t.descricao || '(Sem descrição)').trim();
-      const key = t.recorrencia_id ?? `${t.tipo}|${normalizarTexto(desc)}`;
+    for (const p of previsoes) {
+      if (!meses.includes(p.mes)) continue;
+      const desc = (p.descricao || '(Sem descrição)').trim();
+      const key = p.recorrencia_id ?? `${p.tipo}|${normalizarTexto(desc)}`;
       let l = map.get(key);
       if (!l) {
         l = {
           key,
-          tipo: t.tipo,
+          tipo: p.tipo,
           descricao: desc,
-          dia: parseInt((t.data_despesa || '').slice(8, 10), 10) || 1,
-          recorrente: !!t.recorrencia_id,
+          dia: parseInt((p.data_prevista || '').slice(8, 10), 10) || 1,
+          recorrente: !!p.recorrencia_id,
           celulas: new Map(),
           total: 0,
         };
         map.set(key, l);
       }
-      const v = Math.abs(Number(t.valor || 0));
-      const cel = l.celulas.get(ym) ?? { valor: 0, ids: [], confirmada: true };
-      cel.valor += v;
-      cel.ids.push(t.id);
-      if ((t.status || 'confirmada') === 'pendente') cel.confirmada = false;
-      l.celulas.set(ym, cel);
+      const v = Math.abs(Number(p.valor || 0));
+      const cel = l.celulas.get(p.mes);
+      l.celulas.set(p.mes, { valor: (cel?.valor ?? 0) + v, id: cel?.id ?? p.id });
       l.total += v;
     }
     return Array.from(map.values()).sort((a, b) => a.dia - b.dia || a.descricao.localeCompare(b.descricao, 'pt-BR'));
-  }, [txs, meses]);
+  }, [previsoes, meses]);
 
   const totais = useMemo(() => {
     let acumulado = 0;
@@ -299,56 +333,100 @@ export default function PlanilhaScreen() {
         if (l.tipo === 'receita') receitas += v;
         else despesas += v;
       }
-      const previsto = receitas - despesas;
-      acumulado += previsto;
-      return { ym, receitas, despesas, previsto, acumulado };
+      const resultado = receitas - despesas;
+      acumulado += resultado;
+      return { ym, receitas, despesas, resultado, acumulado };
     });
   }, [linhas, meses]);
 
   const somaPeriodo = useMemo(
     () => totais.reduce(
-      (a, t) => ({ receitas: a.receitas + t.receitas, despesas: a.despesas + t.despesas, previsto: a.previsto + t.previsto }),
-      { receitas: 0, despesas: 0, previsto: 0 }
+      (a, t) => ({ receitas: a.receitas + t.receitas, despesas: a.despesas + t.despesas, resultado: a.resultado + t.resultado }),
+      { receitas: 0, despesas: 0, resultado: 0 }
     ),
     [totais]
   );
 
-  // ── Ações ───────────────────────────────────────────────────────────────────
+  // ── Modelo: comparação por categoria (mês único) ────────────────────────────
+
+  const comparar = useMemo(() => {
+    const tipoConta = new Map(contas.map((x) => [x.id, (x.tipo || '').toLowerCase()]));
+    const catPorId = new Map(categorias.map((x) => [x.id, x]));
+    const map = new Map<string, LinhaComparar>();
+
+    const linha = (tipo: TipoRecorrencia, catId: string | null, grupo: string | null, sub: string | null) => {
+      const key = `${tipo}|${catId ?? 'sem'}`;
+      let l = map.get(key);
+      if (!l) {
+        const cat = catId ? catPorId.get(catId) : undefined;
+        const g = grupo ?? cat?.grupo;
+        const sg = sub ?? cat?.subgrupo;
+        l = { key, tipo, label: g ? `${g}${sg ? ` › ${sg}` : ''}` : 'Sem categoria', previsto: 0, realizado: 0 };
+        map.set(key, l);
+      }
+      return l;
+    };
+
+    for (const p of previsoes) {
+      if (p.mes !== startYm) continue;
+      linha(p.tipo, p.categoria_id, p.grupo, p.subgrupo).previsto += Math.abs(Number(p.valor || 0));
+    }
+    for (const r of realizados) {
+      const v = Number(r.valor || 0);
+      // Cartão: valor negativo é crédito (abate a despesa); nas demais contas vale o módulo.
+      const efetivo = tipoConta.get(r.conta_id || '') === 'cartao' ? v : Math.abs(v);
+      linha(r.tipo, r.categoria_id, r.grupo, r.subgrupo).realizado += efetivo;
+    }
+
+    const ordenar = (a: LinhaComparar, b: LinhaComparar) =>
+      Math.max(b.previsto, b.realizado) - Math.max(a.previsto, a.realizado);
+    const todas = Array.from(map.values());
+    const despesas = todas.filter((l) => l.tipo === 'despesa').sort(ordenar);
+    const receitas = todas.filter((l) => l.tipo === 'receita').sort(ordenar);
+    const soma = (ls: LinhaComparar[], k: 'previsto' | 'realizado') => ls.reduce((a, l) => a + l[k], 0);
+    return {
+      despesas,
+      receitas,
+      tot: {
+        recPrev: soma(receitas, 'previsto'),
+        recReal: soma(receitas, 'realizado'),
+        desPrev: soma(despesas, 'previsto'),
+        desReal: soma(despesas, 'realizado'),
+      },
+    };
+  }, [previsoes, realizados, contas, categorias, startYm]);
+
+  // ── Formulário ──────────────────────────────────────────────────────────────
 
   const abrirNova = () => {
     setBuscaCat('');
     setForm({
-      txId: null,
+      prevId: null,
+      recorrente: true,
       tipo: 'despesa',
       descricao: '',
       valor: '',
       dia: String(new Date().getDate()),
-      contaId: contas.find((x) => (x.tipo || '').toLowerCase() !== 'cartao')?.id ?? null,
+      mes: startYm,
       categoriaId: null,
-      pendente: true,
     });
   };
 
   const abrirCelula = (l: LinhaPlanilha, ym: string) => {
     if (isViewer) return;
     const cel = l.celulas.get(ym);
-    const tx = cel ? mapaTx.get(cel.ids[0]) : undefined;
-    if (!tx) return;
-    // Previsão avulsa: usa a tela de edição de lançamento existente
-    if (!tx.recorrencia_id) {
-      navigation.navigate('EditarLancamento', { id: tx.id });
-      return;
-    }
+    const p = cel ? mapaPrev.get(cel.id) : undefined;
+    if (!p) return;
     setBuscaCat('');
     setForm({
-      txId: tx.id,
-      tipo: tx.tipo,
-      descricao: tx.descricao || '',
-      valor: fnum(Number(tx.valor || 0)),
-      dia: String(parseInt((tx.data_despesa || '').slice(8, 10), 10) || 1),
-      contaId: tx.conta_id,
-      categoriaId: tx.categoria_id,
-      pendente: (tx.status || 'confirmada') === 'pendente',
+      prevId: p.id,
+      recorrente: !!p.recorrencia_id,
+      tipo: p.tipo,
+      descricao: p.descricao || '',
+      valor: fnum(Number(p.valor || 0)),
+      dia: String(parseInt((p.data_prevista || '').slice(8, 10), 10) || 1),
+      mes: p.mes,
+      categoriaId: p.categoria_id,
     });
   };
 
@@ -369,7 +447,7 @@ export default function PlanilhaScreen() {
       .slice(0, 40);
   }, [categorias, buscaCat, form?.tipo]);
 
-  const dadosDoForm = (): DadosRecorrencia | string => {
+  const dadosDoForm = (): DadosPrevisao | string => {
     if (!form) return 'Formulário vazio.';
     const descricao = form.descricao.trim();
     const valor = parseValor(form.valor);
@@ -377,29 +455,25 @@ export default function PlanilhaScreen() {
     if (!descricao) return 'Informe a descrição.';
     if (!(valor > 0)) return 'Informe um valor maior que zero.';
     if (!(dia >= 1 && dia <= 31)) return 'O dia do mês deve estar entre 1 e 31.';
-    if (!form.contaId) return 'Escolha a conta.';
-    if (!form.categoriaId) return 'Escolha a categoria.';
+    if (!form.categoriaId) return 'Escolha a categoria: é por ela que o previsto é comparado com o realizado.';
     return {
       tipo: form.tipo,
       descricao,
       valor,
       diaMes: dia,
-      contaId: form.contaId,
       categoriaId: form.categoriaId,
       grupo: categoriaSel?.grupo ?? null,
       subgrupo: categoriaSel?.subgrupo ?? null,
     };
   };
 
-  const executar = async (fn: () => Promise<void>, okMsg?: string) => {
+  const executar = async (fn: () => Promise<void>) => {
     if (salvando) return;
     setSalvando(true);
     try {
       await fn();
       setForm(null);
       await carregarTudo();
-      DeviceEventEmitter.emit('FG_REFRESH_ALL');
-      if (okMsg) alertar('Pronto', okMsg);
     } catch (e: any) {
       alertar('Erro', e?.message || 'Não foi possível concluir.');
     } finally {
@@ -407,36 +481,40 @@ export default function PlanilhaScreen() {
     }
   };
 
-  const salvar = async () => {
+  const salvar = async (escopo: 'esta' | 'adiante') => {
     if (!grupoId || !form) return;
     const d = dadosDoForm();
     if (typeof d === 'string') {
       alertar('Validação', d);
       return;
     }
-    if (form.txId === null) {
-      await executar(() => criarRecorrencia(grupoId, d, ymDe(new Date())));
+    if (form.prevId === null) {
+      if (form.recorrente) await executar(() => criarRecorrencia(grupoId, d, form.mes));
+      else await executar(() => criarPrevisaoAvulsa(grupoId, d, form.mes));
     } else {
-      const txId = form.txId;
-      await executar(() => editarEAdiante(txId, d));
+      const id = form.prevId;
+      if (escopo === 'adiante') await executar(() => editarEAdiante(id, d));
+      else await executar(() => editarSoEsta(id, d));
     }
   };
 
-  const marcarPago = async () => {
-    if (!form?.txId) return;
-    const txId = form.txId;
-    await executar(() => confirmarOcorrencia(txId));
+  const excluir = async () => {
+    if (!form?.prevId) return;
+    const ok = await confirmar('Excluir previsão?', `A previsão de ${mesLongo(form.mes)} será apagada.`);
+    if (!ok) return;
+    const id = form.prevId;
+    await executar(() => excluirPrevisao(id));
   };
 
   const encerrar = async () => {
-    if (!form?.txId) return;
+    if (!form?.prevId) return;
     const ok = await confirmar(
       'Encerrar recorrência?',
-      'As previsões pendentes deste mês em diante serão apagadas e novas não serão geradas. O que já foi pago ou recebido continua no histórico.'
+      `As previsões de ${mesLongo(form.mes)} em diante serão apagadas e novas não serão geradas. Meses anteriores continuam.`
     );
     if (!ok) return;
-    const txId = form.txId;
-    await executar(() => encerrarRecorrencia(txId));
+    const id = form.prevId;
+    await executar(() => encerrarRecorrencia(id));
   };
 
   // ── Render ──────────────────────────────────────────────────────────────────
@@ -451,6 +529,34 @@ export default function PlanilhaScreen() {
   }
 
   const tabelaW = LABEL_W + meses.length * COL_W + TOTAL_W;
+  const corDif = (v: number) => (v >= 0 ? c.accent : c.danger);
+  const tituloPeriodo = modo === 'previsoes'
+    ? `${mesLongo(meses[0])} a ${mesLongo(meses[meses.length - 1])}`
+    : mesLongo(startYm);
+
+  const renderLinhaComparar = (l: LinhaComparar) => {
+    const dif = l.tipo === 'despesa' ? l.previsto - l.realizado : l.realizado - l.previsto;
+    return (
+      <View key={l.key} style={s.linha}>
+        <Text style={[s.nome, s.cmpNome]} numberOfLines={2}>{l.label}</Text>
+        <Text style={[s.cmpNum, { color: c.muted }]}>{l.previsto ? fnum(l.previsto) : '—'}</Text>
+        <Text style={[s.cmpNum, { color: c.text }]}>{l.realizado ? fnum(l.realizado) : '—'}</Text>
+        <Text style={[s.cmpNum, { color: corDif(dif) }]}>{fsig(dif)}</Text>
+      </View>
+    );
+  };
+
+  const renderTotalComparar = (label: string, prev: number, real: number, tipo: TipoRecorrencia | 'resultado') => {
+    const dif = tipo === 'despesa' ? prev - real : real - prev;
+    return (
+      <View style={[s.linha, s.linhaTotal]}>
+        <Text style={[s.totalNome, s.cmpNome]}>{label}</Text>
+        <Text style={[s.totalVal, s.cmpNum, { color: c.muted }]}>{fsig(prev)}</Text>
+        <Text style={[s.totalVal, s.cmpNum, { color: c.text }]}>{fsig(real)}</Text>
+        <Text style={[s.totalVal, s.cmpNum, { color: corDif(dif) }]}>{fsig(dif)}</Text>
+      </View>
+    );
+  };
 
   return (
     <View style={s.root}>
@@ -461,33 +567,50 @@ export default function PlanilhaScreen() {
         <View style={s.cabecalho}>
           <View style={{ flex: 1 }}>
             <Text style={s.titulo}>Planilha</Text>
-            <Text style={s.muted}>{mesLongo(meses[0])} a {mesLongo(meses[meses.length - 1])}</Text>
+            <Text style={s.muted}>{tituloPeriodo}</Text>
           </View>
           {!isViewer && (
-            <Pressable onPress={abrirNova} accessibilityRole="button" accessibilityLabel="Nova recorrência" style={s.botaoPrimario}>
-              <Text style={s.botaoPrimarioTxt}>+ Recorrência</Text>
+            <Pressable onPress={abrirNova} accessibilityRole="button" accessibilityLabel="Nova previsão" style={s.botaoPrimario}>
+              <Text style={s.botaoPrimarioTxt}>+ Previsão</Text>
             </Pressable>
           )}
         </View>
 
+        <View style={[s.grupoBotoes, { marginBottom: 10 }]}>
+          {([['previsoes', 'Previsões'], ['comparar', 'Previsto × Realizado']] as const).map(([m, label]) => (
+            <Pressable
+              key={m}
+              onPress={() => setModo(m)}
+              accessibilityRole="button"
+              accessibilityLabel={label}
+              accessibilityState={{ selected: modo === m }}
+              style={[s.chip, modo === m && s.chipAtivo]}
+            >
+              <Text style={[s.chipTxt, modo === m && s.chipTxtAtivo]}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+
         <View style={s.controles}>
-          <View style={s.grupoBotoes}>
-            {JANELAS.map((j) => {
-              const ativo = nMeses === j.n;
-              return (
-                <Pressable
-                  key={j.n}
-                  onPress={() => setNMeses(j.n)}
-                  accessibilityRole="button"
-                  accessibilityLabel={j.label}
-                  accessibilityState={{ selected: ativo }}
-                  style={[s.chip, ativo && s.chipAtivo]}
-                >
-                  <Text style={[s.chipTxt, ativo && s.chipTxtAtivo]}>{j.label}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          {modo === 'previsoes' ? (
+            <View style={s.grupoBotoes}>
+              {JANELAS.map((j) => {
+                const ativo = nMeses === j.n;
+                return (
+                  <Pressable
+                    key={j.n}
+                    onPress={() => setNMeses(j.n)}
+                    accessibilityRole="button"
+                    accessibilityLabel={j.label}
+                    accessibilityState={{ selected: ativo }}
+                    style={[s.chip, ativo && s.chipAtivo]}
+                  >
+                    <Text style={[s.chipTxt, ativo && s.chipTxtAtivo]}>{j.label}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : <View />}
           <View style={s.grupoBotoes}>
             <Pressable onPress={() => setStartYm((m) => ymAdd(m, -1))} accessibilityRole="button" accessibilityLabel="Mês anterior" style={s.setaBtn}>
               <Text style={s.setaTxt}>‹</Text>
@@ -503,122 +626,175 @@ export default function PlanilhaScreen() {
 
         {erro ? <View style={s.erroBox}><Text style={s.erroTxt}>{erro}</Text></View> : null}
 
-        {linhas.length === 0 ? (
+        {modo === 'previsoes' ? (
+          linhas.length === 0 ? (
+            <View style={s.vazio}>
+              <Text style={s.vazioTitulo}>Nenhuma previsão neste período</Text>
+              <Text style={s.muted}>
+                Cadastre uma previsão (aluguel, salário, mercado…), avulsa ou repetida todo mês, e ela aparece aqui.
+              </Text>
+            </View>
+          ) : (
+            <ScrollView horizontal showsHorizontalScrollIndicator>
+              <View style={{ width: tabelaW }}>
+                <View style={[s.linha, s.linhaCab]}>
+                  <Text style={[s.celLabel, s.cabTxt]}>PREVISÃO</Text>
+                  {meses.map((ym) => (
+                    <Text key={ym} style={[s.celValor, s.cabTxt, ym === ymDe(new Date()) && { color: c.accent }]}>{mesCurto(ym)}</Text>
+                  ))}
+                  <Text style={[s.celTotal, s.cabTxt]}>TOTAL</Text>
+                </View>
+
+                {linhas.map((l) => (
+                  <View key={l.key} style={s.linha}>
+                    <View style={s.celLabel}>
+                      <Text style={s.nome} numberOfLines={1}>{l.descricao}</Text>
+                      <Text style={s.sub}>{l.recorrente ? '↻ ' : ''}dia {l.dia}</Text>
+                    </View>
+                    {meses.map((ym) => {
+                      const cel = l.celulas.get(ym);
+                      return (
+                        <Pressable
+                          key={ym}
+                          disabled={!cel || isViewer}
+                          onPress={() => abrirCelula(l, ym)}
+                          accessibilityRole="button"
+                          accessibilityLabel={cel ? `${l.descricao} em ${mesCurto(ym)}: ${fmoney(cel.valor)}` : `${l.descricao} em ${mesCurto(ym)}: sem previsão`}
+                          style={s.celValor}
+                        >
+                          {cel ? (
+                            <Text style={[s.valorTxt, { color: l.tipo === 'receita' ? c.accent : c.text }]} numberOfLines={1}>
+                              {l.tipo === 'receita' ? '+ ' : ''}{fnum(cel.valor)}
+                            </Text>
+                          ) : null}
+                        </Pressable>
+                      );
+                    })}
+                    <Text style={[s.celTotal, s.valorTxt, { color: l.tipo === 'receita' ? c.accent : c.text }]} numberOfLines={1}>
+                      {l.tipo === 'receita' ? '+ ' : ''}{fnum(l.total)}
+                    </Text>
+                  </View>
+                ))}
+
+                <View style={s.separador} />
+                {([
+                  { label: 'Receitas', pick: (t: typeof totais[number]) => t.receitas, soma: somaPeriodo.receitas, cor: c.accent },
+                  { label: 'Despesas', pick: (t: typeof totais[number]) => t.despesas, soma: somaPeriodo.despesas, cor: c.danger },
+                  { label: 'Resultado do mês', pick: (t: typeof totais[number]) => t.resultado, soma: somaPeriodo.resultado, cor: null },
+                  { label: 'Resultado acumulado', pick: (t: typeof totais[number]) => t.acumulado, soma: null, cor: null },
+                ] as const).map((row) => (
+                  <View key={row.label} style={[s.linha, s.linhaTotal]}>
+                    <Text style={[s.celLabel, s.totalNome]}>{row.label}</Text>
+                    {totais.map((t) => {
+                      const v = row.pick(t);
+                      return (
+                        <Text key={t.ym} style={[s.celValor, s.totalVal, { color: row.cor ?? corDif(v) }]} numberOfLines={1}>
+                          {fsig(v)}
+                        </Text>
+                      );
+                    })}
+                    <Text style={[s.celTotal, s.totalVal, { color: row.cor ?? corDif(row.soma ?? 0) }]} numberOfLines={1}>
+                      {row.soma === null ? '' : fsig(row.soma)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </ScrollView>
+          )
+        ) : comparar.despesas.length + comparar.receitas.length === 0 ? (
           <View style={s.vazio}>
-            <Text style={s.vazioTitulo}>Nada planejado neste período</Text>
-            <Text style={s.muted}>
-              Cadastre uma recorrência (aluguel, salário, assinatura…) e as previsões dos próximos 6 meses aparecem aqui.
-            </Text>
+            <Text style={s.vazioTitulo}>Sem previsões nem lançamentos em {mesLongo(startYm)}</Text>
+            <Text style={s.muted}>Cadastre previsões para acompanhar o orçamento do mês.</Text>
           </View>
         ) : (
-          <ScrollView horizontal showsHorizontalScrollIndicator>
-            <View style={{ width: tabelaW }}>
-              {/* Cabeçalho */}
-              <View style={[s.linha, s.linhaCab]}>
-                <Text style={[s.celLabel, s.cabTxt]}>LANÇAMENTO</Text>
-                {meses.map((ym) => (
-                  <Text key={ym} style={[s.celValor, s.cabTxt, ym === ymDe(new Date()) && { color: c.accent }]}>{mesCurto(ym)}</Text>
-                ))}
-                <Text style={[s.celTotal, s.cabTxt]}>TOTAL</Text>
-              </View>
-
-              {/* Lançamentos */}
-              {linhas.map((l) => (
-                <View key={l.key} style={s.linha}>
-                  <View style={s.celLabel}>
-                    <Text style={s.nome} numberOfLines={1}>{l.descricao}</Text>
-                    <Text style={s.sub}>{l.recorrente ? '↻ ' : ''}dia {l.dia}</Text>
-                  </View>
-                  {meses.map((ym) => {
-                    const cel = l.celulas.get(ym);
-                    const cor = l.tipo === 'receita' ? c.accent : c.text;
-                    return (
-                      <Pressable
-                        key={ym}
-                        disabled={!cel || isViewer}
-                        onPress={() => abrirCelula(l, ym)}
-                        accessibilityRole="button"
-                        accessibilityLabel={cel ? `${l.descricao} em ${mesCurto(ym)}: ${fmoney(cel.valor)}` : `${l.descricao} em ${mesCurto(ym)}: sem previsão`}
-                        style={s.celValor}
-                      >
-                        {cel ? (
-                          <Text style={[s.valorTxt, { color: cor }]} numberOfLines={1}>
-                            {l.tipo === 'receita' ? '+ ' : ''}{fnum(cel.valor)}{cel.confirmada ? ' ✓' : ''}
-                          </Text>
-                        ) : null}
-                      </Pressable>
-                    );
-                  })}
-                  <Text style={[s.celTotal, s.valorTxt, { color: l.tipo === 'receita' ? c.accent : c.text }]} numberOfLines={1}>
-                    {l.tipo === 'receita' ? '+ ' : ''}{fnum(l.total)}
-                  </Text>
-                </View>
-              ))}
-
-              {/* Totais */}
-              <View style={s.separador} />
-              {([
-                { label: 'Receitas', pick: (t: typeof totais[number]) => t.receitas, soma: somaPeriodo.receitas, cor: c.accent },
-                { label: 'Despesas', pick: (t: typeof totais[number]) => t.despesas, soma: somaPeriodo.despesas, cor: c.danger },
-                { label: 'Previsto do mês', pick: (t: typeof totais[number]) => t.previsto, soma: somaPeriodo.previsto, cor: null },
-                { label: 'Previsto acumulado', pick: (t: typeof totais[number]) => t.acumulado, soma: null, cor: null },
-              ] as const).map((row) => (
-                <View key={row.label} style={[s.linha, s.linhaTotal]}>
-                  <Text style={[s.celLabel, s.totalNome]}>{row.label}</Text>
-                  {totais.map((t) => {
-                    const v = row.pick(t);
-                    const cor = row.cor ?? (v >= 0 ? c.accent : c.danger);
-                    return (
-                      <Text key={t.ym} style={[s.celValor, s.totalVal, { color: cor }]} numberOfLines={1}>
-                        {v < 0 ? '-' : ''}{fnum(v)}
-                      </Text>
-                    );
-                  })}
-                  <Text style={[s.celTotal, s.totalVal, { color: row.cor ?? ((row.soma ?? 0) >= 0 ? c.accent : c.danger) }]} numberOfLines={1}>
-                    {row.soma === null ? '' : `${row.soma < 0 ? '-' : ''}${fnum(row.soma)}`}
-                  </Text>
-                </View>
-              ))}
+          <View>
+            <View style={[s.linha, s.linhaCab]}>
+              <Text style={[s.cabTxt, s.cmpNome, { textAlign: 'left' }]}>CATEGORIA</Text>
+              <Text style={[s.cabTxt, s.cmpNum]}>PREVISTO</Text>
+              <Text style={[s.cabTxt, s.cmpNum]}>REALIZADO</Text>
+              <Text style={[s.cabTxt, s.cmpNum]}>DIFERENÇA</Text>
             </View>
-          </ScrollView>
+
+            {comparar.despesas.length > 0 && <Text style={s.secao}>Despesas</Text>}
+            {comparar.despesas.map(renderLinhaComparar)}
+            {comparar.despesas.length > 0 && renderTotalComparar('Total despesas', comparar.tot.desPrev, comparar.tot.desReal, 'despesa')}
+
+            {comparar.receitas.length > 0 && <Text style={s.secao}>Receitas</Text>}
+            {comparar.receitas.map(renderLinhaComparar)}
+            {comparar.receitas.length > 0 && renderTotalComparar('Total receitas', comparar.tot.recPrev, comparar.tot.recReal, 'receita')}
+
+            <View style={s.separador} />
+            {renderTotalComparar(
+              'Resultado do mês',
+              comparar.tot.recPrev - comparar.tot.desPrev,
+              comparar.tot.recReal - comparar.tot.desReal,
+              'resultado'
+            )}
+          </View>
         )}
 
         <Text style={[s.muted, { marginTop: 14 }]}>
-          Mostra recorrências (↻) e previsões pendentes; ✓ = já pago ou recebido. Toque em um valor para editar:
-          em uma recorrência a alteração vale para esta e as seguintes. Compras do cartão e lançamentos já
-          conciliados que não são recorrentes ficam fora. O acumulado parte do primeiro mês exibido, sem o saldo atual.
+          {modo === 'previsoes'
+            ? 'Previsões são o seu orçamento: não são conciliadas pela importação e não entram nos saldos. ↻ = repete todo mês. Toque em um valor para editar.'
+            : 'Realizado = lançamentos confirmados do mês (por data da despesa, sem transferências). Diferença positiva (verde) = dentro do orçado: gastou menos que o previsto ou recebeu mais.'}
         </Text>
       </ScrollView>
 
-      {/* ── Modal: nova recorrência / editar esta e as seguintes ─────────── */}
+      {/* ── Modal: nova previsão / editar ───────────────────────────────── */}
       <Modal visible={!!form} transparent animationType="fade" onRequestClose={() => setForm(null)}>
         <View style={s.backdrop}>
           <View style={s.modal}>
             {form ? (
               <ScrollView keyboardShouldPersistTaps="handled">
                 <Text style={s.modalTitulo}>
-                  {form.txId === null ? 'Nova recorrência mensal' : 'Editar esta e as seguintes'}
+                  {form.prevId === null ? 'Nova previsão' : `Editar previsão · ${mesLongo(form.mes)}`}
                 </Text>
-                {form.txId !== null && (
-                  <Text style={[s.muted, { marginBottom: 8 }]}>
-                    A alteração vale para esta ocorrência e as próximas ainda pendentes. O que já foi pago não muda.
-                  </Text>
+
+                {form.prevId === null && (
+                  <>
+                    <View style={[s.grupoBotoes, { marginBottom: 6 }]}>
+                      {(['despesa', 'receita'] as const).map((tp) => (
+                        <Pressable
+                          key={tp}
+                          onPress={() => setForm({ ...form, tipo: tp, categoriaId: null })}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: form.tipo === tp }}
+                          style={[s.chip, form.tipo === tp && s.chipAtivo]}
+                        >
+                          <Text style={[s.chipTxt, form.tipo === tp && s.chipTxtAtivo]}>{tp === 'despesa' ? 'Despesa' : 'Receita'}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                    <View style={[s.grupoBotoes, { marginBottom: 4 }]}>
+                      {([[true, 'Repetir todo mês'], [false, 'Só em um mês']] as const).map(([rec, label]) => (
+                        <Pressable
+                          key={label}
+                          onPress={() => setForm({ ...form, recorrente: rec })}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: form.recorrente === rec }}
+                          style={[s.chip, form.recorrente === rec && s.chipAtivo]}
+                        >
+                          <Text style={[s.chipTxt, form.recorrente === rec && s.chipTxtAtivo]}>{label}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                    <Text style={s.label}>{form.recorrente ? 'Começa em' : 'Mês'}</Text>
+                    <View style={s.grupoBotoes}>
+                      <Pressable onPress={() => setForm({ ...form, mes: ymAdd(form.mes, -1) })} accessibilityRole="button" accessibilityLabel="Mês anterior" style={s.setaBtn}>
+                        <Text style={s.setaTxt}>‹</Text>
+                      </Pressable>
+                      <Text style={[s.nome, { minWidth: 80, textAlign: 'center' }]}>{mesLongo(form.mes)}</Text>
+                      <Pressable onPress={() => setForm({ ...form, mes: ymAdd(form.mes, 1) })} accessibilityRole="button" accessibilityLabel="Próximo mês" style={s.setaBtn}>
+                        <Text style={s.setaTxt}>›</Text>
+                      </Pressable>
+                    </View>
+                  </>
                 )}
 
-                {form.txId === null && (
-                  <View style={[s.grupoBotoes, { marginBottom: 10 }]}>
-                    {(['despesa', 'receita'] as const).map((tp) => (
-                      <Pressable
-                        key={tp}
-                        onPress={() => setForm({ ...form, tipo: tp, categoriaId: null })}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: form.tipo === tp }}
-                        style={[s.chip, form.tipo === tp && s.chipAtivo]}
-                      >
-                        <Text style={[s.chipTxt, form.tipo === tp && s.chipTxtAtivo]}>{tp === 'despesa' ? 'Despesa' : 'Receita'}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
+                {form.prevId !== null && form.recorrente && (
+                  <Text style={[s.muted, { marginBottom: 4 }]}>
+                    Esta previsão faz parte de uma recorrência: você pode alterar só este mês ou este e os seguintes.
+                  </Text>
                 )}
 
                 <Text style={s.label}>Descrição</Text>
@@ -658,23 +834,6 @@ export default function PlanilhaScreen() {
                   </View>
                 </View>
 
-                <Text style={s.label}>Conta</Text>
-                <View style={s.chipsWrap}>
-                  {contas
-                    .filter((x) => (x.tipo || '').toLowerCase() !== 'cartao')
-                    .map((ct) => (
-                      <Pressable
-                        key={ct.id}
-                        onPress={() => setForm({ ...form, contaId: ct.id })}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: form.contaId === ct.id }}
-                        style={[s.chip, form.contaId === ct.id && s.chipAtivo]}
-                      >
-                        <Text style={[s.chipTxt, form.contaId === ct.id && s.chipTxtAtivo]}>{ct.nome}</Text>
-                      </Pressable>
-                    ))}
-                </View>
-
                 <Text style={s.label}>Categoria</Text>
                 {categoriaSel ? (
                   <Text style={[s.nome, { marginBottom: 6 }]}>{categoriaSel.grupo} › {categoriaSel.subgrupo}</Text>
@@ -708,21 +867,32 @@ export default function PlanilhaScreen() {
                   <Pressable onPress={() => setForm(null)} disabled={salvando} accessibilityRole="button" style={s.botaoSec}>
                     <Text style={s.botaoSecTxt}>Fechar</Text>
                   </Pressable>
-                  <Pressable onPress={salvar} disabled={salvando} accessibilityRole="button" accessibilityLabel="Salvar" style={[s.botaoPrimario, salvando && { opacity: 0.6 }]}>
-                    <Text style={s.botaoPrimarioTxt}>{salvando ? 'Salvando…' : form.txId === null ? 'Criar' : 'Salvar (esta e as seguintes)'}</Text>
-                  </Pressable>
+                  {form.prevId !== null && form.recorrente ? (
+                    <>
+                      <Pressable onPress={() => salvar('esta')} disabled={salvando} accessibilityRole="button" accessibilityLabel="Salvar só esta" style={[s.botaoSec, salvando && { opacity: 0.6 }]}>
+                        <Text style={s.botaoSecTxt}>Salvar só esta</Text>
+                      </Pressable>
+                      <Pressable onPress={() => salvar('adiante')} disabled={salvando} accessibilityRole="button" accessibilityLabel="Salvar esta e as seguintes" style={[s.botaoPrimario, salvando && { opacity: 0.6 }]}>
+                        <Text style={s.botaoPrimarioTxt}>{salvando ? 'Salvando…' : 'Esta e as seguintes'}</Text>
+                      </Pressable>
+                    </>
+                  ) : (
+                    <Pressable onPress={() => salvar('esta')} disabled={salvando} accessibilityRole="button" accessibilityLabel="Salvar" style={[s.botaoPrimario, salvando && { opacity: 0.6 }]}>
+                      <Text style={s.botaoPrimarioTxt}>{salvando ? 'Salvando…' : form.prevId === null ? 'Criar' : 'Salvar'}</Text>
+                    </Pressable>
+                  )}
                 </View>
 
-                {form.txId !== null && (
+                {form.prevId !== null && (
                   <View style={{ marginTop: 10, gap: 8 }}>
-                    {form.pendente && (
-                      <Pressable onPress={marcarPago} disabled={salvando} accessibilityRole="button" style={s.botaoSec}>
-                        <Text style={s.botaoSecTxt}>{form.tipo === 'receita' ? 'Marcar como recebido (só esta)' : 'Marcar como pago (só esta)'}</Text>
+                    <Pressable onPress={excluir} disabled={salvando} accessibilityRole="button" style={[s.botaoSec, { borderColor: c.danger + '88' }]}>
+                      <Text style={[s.botaoSecTxt, { color: c.danger }]}>{form.recorrente ? 'Excluir só esta' : 'Excluir previsão'}</Text>
+                    </Pressable>
+                    {form.recorrente && (
+                      <Pressable onPress={encerrar} disabled={salvando} accessibilityRole="button" style={[s.botaoSec, { borderColor: c.danger + '88' }]}>
+                        <Text style={[s.botaoSecTxt, { color: c.danger }]}>Encerrar recorrência daqui em diante</Text>
                       </Pressable>
                     )}
-                    <Pressable onPress={encerrar} disabled={salvando} accessibilityRole="button" style={[s.botaoSec, { borderColor: c.danger + '88' }]}>
-                      <Text style={[s.botaoSecTxt, { color: c.danger }]}>Encerrar recorrência daqui em diante</Text>
-                    </Pressable>
                   </View>
                 )}
               </ScrollView>
@@ -745,7 +915,7 @@ function makeStyles(c: ReturnType<typeof useAppTheme>['colors']) {
     titulo: { color: c.text, fontSize: 20, fontWeight: '500' },
     muted: { color: c.muted, fontSize: 12, lineHeight: 17 },
     controles: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, marginBottom: 12 },
-    grupoBotoes: { flexDirection: 'row', gap: 6, alignItems: 'center' },
+    grupoBotoes: { flexDirection: 'row', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
     chip: {
       paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10, borderWidth: 1,
       borderColor: c.border, backgroundColor: c.surface,
@@ -781,9 +951,9 @@ function makeStyles(c: ReturnType<typeof useAppTheme>['colors']) {
 
     linha: { flexDirection: 'row', alignItems: 'center', minHeight: 48, borderBottomWidth: 1, borderBottomColor: c.border },
     linhaCab: { backgroundColor: c.surface, minHeight: 36 },
-    linhaTotal: { minHeight: 36 },
+    linhaTotal: { minHeight: 40 },
     separador: { height: 2, backgroundColor: c.border, marginTop: 2 },
-    celLabel: { width: LABEL_W, paddingHorizontal: 10, paddingVertical: 6 },
+    celLabel: { width: LABEL_W, paddingHorizontal: 10, paddingVertical: 6, justifyContent: 'center' },
     celValor: { width: COL_W, paddingHorizontal: 6, textAlign: 'right', alignItems: 'flex-end', justifyContent: 'center', minHeight: 36 },
     celTotal: { width: TOTAL_W, paddingHorizontal: 8, textAlign: 'right' },
     cabTxt: { color: c.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.6, textAlign: 'right' },
@@ -792,22 +962,24 @@ function makeStyles(c: ReturnType<typeof useAppTheme>['colors']) {
     valorTxt: { fontSize: 12, fontWeight: '500', textAlign: 'right' },
     totalNome: { color: c.text, fontSize: 12, fontWeight: '700' },
     totalVal: { fontSize: 12, fontWeight: '700', textAlign: 'right' },
+    secao: { color: c.muted, fontSize: 11, fontWeight: '700', letterSpacing: 0.8, textTransform: 'uppercase', marginTop: 14, marginBottom: 4, paddingHorizontal: 10 },
+    cmpNome: { flex: 2, minWidth: 110, paddingHorizontal: 10, paddingVertical: 6 },
+    cmpNum: { flex: 1, minWidth: 74, paddingHorizontal: 6, fontSize: 12, fontWeight: '500', textAlign: 'right' },
 
     backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center', padding: 16 },
     modal: {
       width: '100%', maxWidth: 520, maxHeight: '92%', backgroundColor: c.surface,
       borderRadius: 16, borderWidth: 1, borderColor: c.border, padding: 18,
     },
-    modalTitulo: { color: c.text, fontSize: 16, fontWeight: '600', marginBottom: 6 },
+    modalTitulo: { color: c.text, fontSize: 16, fontWeight: '600', marginBottom: 8 },
     label: { color: c.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.6, textTransform: 'uppercase', marginTop: 10, marginBottom: 5 },
     input: {
       backgroundColor: c.bg, borderColor: c.border, borderWidth: 1, borderRadius: 10,
       paddingHorizontal: 12, paddingVertical: 9, color: c.text, fontSize: 14,
     },
-    chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
     listaCat: { maxHeight: 170, borderWidth: 1, borderColor: c.border, borderRadius: 10, marginTop: 6, overflow: 'hidden' },
     itemCat: { paddingHorizontal: 12, paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: c.border },
     itemCatTxt: { color: c.text, fontSize: 13 },
-    acoes: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 16 },
+    acoes: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 16, flexWrap: 'wrap' },
   });
 }
